@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HeadFacility</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cstyle%3E.c%7Bfill:%23FFF;stroke:%23D7DDE6%7D.i%7Bfill:%231E2024%7D.m%7Bfill:%23D5D3D0%7D.r%7Bfill:%23E26B96%7D@media(prefers-color-scheme:dark)%7B.c%7Bfill:%23181C26;stroke:%232B3242%7D.i%7Bfill:%23F1EFEA%7D.m%7Bfill:%23363C49%7D.r%7Bfill:%23F8B5CB%7D%7D%3C/style%3E%3Crect class='c' x='1.5' y='1.5' width='61' height='61' rx='15' stroke-width='1.5'/%3E%3Ccircle class='r' cx='18.5' cy='18.5' r='5.2'/%3E%3Ccircle class='i' cx='32' cy='18.5' r='4.6'/%3E%3Ccircle class='i' cx='45.5' cy='18.5' r='4.6'/%3E%3Ccircle class='i' cx='18.5' cy='32' r='4.6'/%3E%3Crect class='i' x='27.4' y='27.4' width='22.7' height='9.2' rx='4.6'/%3E%3Ccircle class='r' cx='45.5' cy='32' r='2.25'/%3E%3Ccircle class='i' cx='18.5' cy='45.5' r='4.6'/%3E%3Ccircle class='m' cx='32' cy='45.5' r='4.6'/%3E%3Ccircle class='m' cx='45.5' cy='45.5' r='4.6'/%3E%3C/svg%3E"
+    />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("headfacility.theme");
+          const dark =
+            saved === "dark" ||
+            ((!saved || saved === "system") &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", dark);
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F8FAFC] text-[#0F172A] dark:bg-[#0B1120] dark:text-[#F1F5F9] antialiased selection:bg-[#0F4C81]/20 dark:selection:bg-[#38BDF8]/25">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

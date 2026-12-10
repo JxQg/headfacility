@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --hf-canvas: #F8FAFC;
+    --hf-surface: #FFFFFF;
+    --hf-surface-muted: #F1F5F9;
+    --hf-border: #E2E8F0;
+    --hf-border-strong: #CBD5E1;
+    --hf-text: #0F172A;
+    --hf-text-muted: #475569;
+    --hf-accent: #0F4C81;
+    --hf-accent-hover: #0B3A63;
+    --hf-accent-soft: #EFF6FF;
+  }
+
+  .dark {
+    --hf-canvas: #0B1120;
+    --hf-surface: #111827;
+    --hf-surface-muted: #162033;
+    --hf-border: #1E293B;
+    --hf-border-strong: #334155;
+    --hf-text: #F1F5F9;
+    --hf-text-muted: #94A3B8;
+    --hf-accent: #38BDF8;
+    --hf-accent-hover: #7DD3FC;
+    --hf-accent-soft: rgba(56, 189, 248, 0.12);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: "Sarasa UI SC", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    background-color: var(--hf-canvas);
+    color: var(--hf-text);
+    overflow: hidden;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+.font-mono-num {
+  font-family: "Maple Mono NF", "Sarasa Mono SC", "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle native-like scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.65);
+}
