@@ -44,6 +44,7 @@ headfacility-config-*.json
 headfacility-diagnostics-*.json
 
 # OS, IDE & Temp
+.orca/
 .DS_Store
 ._*
 Thumbs.db
