@@ -222,14 +222,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshAll = useCallback(async () => {
     try {
-      const [sc, st, profList, cfg, autoEnabled] = await Promise.all([
-        getSidecarState(),
+      const sc = await getSidecarState();
+      setSidecar(sc);
+      if (isTauriRuntime() && !sc.running) {
+        return;
+      }
+      const [st, profList, cfg, autoEnabled] = await Promise.all([
         coreApi.getStatus(),
         coreApi.listProfiles(),
         coreApi.getSettings(),
         getAutostart().catch(() => false),
       ]);
-      setSidecar(sc);
       setStatus(st);
       setProfiles(profList);
       const mergedSettings: AppSettings = { ...cfg, launchAtLogin: autoEnabled };
@@ -285,7 +288,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           state: snap.state,
           ip: snap.tailscaleIps[0] ?? "",
           hostname: snap.hostname,
-          proxyEnabled: snap.outbound.proxyListening,
+          proxyEnabled: snap.outbound.proxy.enabled,
         }).catch(() => undefined);
       });
       const u2 = await onCoreLoginUrl((ev) => {
@@ -308,7 +311,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPeers(list);
       });
       const u5 = await onSidecarState((sc) => {
-        setSidecar(sc);
+        setSidecar((prev) => {
+          if (!prev.running && sc.running) {
+            void refreshAll();
+          }
+          return sc;
+        });
       });
       if (disposed) {
         u1();

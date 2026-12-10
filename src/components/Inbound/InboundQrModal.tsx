@@ -29,8 +29,8 @@ export const InboundQrModal: React.FC<Props> = ({ rule, tailnetIp, magicDns, onC
   }, [rule, hasIp]);
 
   const host = mode === "ip" ? tailnetIp : magicDns;
-  const scheme = rule?.protocol === "http" ? (rule.httpOptions?.targetScheme ?? "http") : "http";
-  const endpoint = rule && host ? buildServiceEndpoint(host, rule.listenPort, rule.protocol, scheme) : "";
+  // The Tailnet HTTP listener always serves plaintext HTTP inside WireGuard.
+  const endpoint = rule && host ? buildServiceEndpoint(host, rule.listenPort, rule.protocol, "http") : "";
 
   useEffect(() => {
     let active = true;

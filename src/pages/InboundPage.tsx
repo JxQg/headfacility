@@ -138,8 +138,8 @@ export const InboundPage: React.FC = () => {
       notify(t("inbound.qrNodeOfflineHint"), "error");
       return;
     }
-    const scheme = rule.protocol === "http" ? (rule.httpOptions?.targetScheme ?? "http") : "http";
-    const ep = buildServiceEndpoint(host, rule.listenPort, rule.protocol, scheme);
+    // The Tailnet HTTP listener always serves plaintext HTTP inside WireGuard.
+    const ep = buildServiceEndpoint(host, rule.listenPort, rule.protocol, "http");
     void copyWithToast(ep, ep);
   };
 

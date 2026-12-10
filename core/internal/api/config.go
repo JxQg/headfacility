@@ -141,16 +141,26 @@ func (a *API) importConfig(w http.ResponseWriter, r *http.Request) (any, error) 
 }
 
 func (a *API) mihomo(_ http.ResponseWriter, r *http.Request) (any, error) {
-	id, err := a.profileID(r)
-	if err != nil {
-		return nil, err
-	}
 	d := a.e.Store.Snapshot()
-	i := config.ProfileIndex(&d, id)
-	if i < 0 {
-		return nil, config.NotFound("Profile")
+	id := r.URL.Query().Get("profileId")
+	controlURL := ""
+	if id != "" {
+		i := config.ProfileIndex(&d, id)
+		if i < 0 {
+			return nil, config.NotFound("Profile")
+		}
+		controlURL = d.Profiles[i].ControlURL
+	} else {
+		if st := a.e.Status(); st.ActiveProfileID != nil {
+			if i := config.ProfileIndex(&d, *st.ActiveProfileID); i >= 0 {
+				controlURL = d.Profiles[i].ControlURL
+			}
+		}
+		if controlURL == "" && len(d.Profiles) > 0 {
+			controlURL = d.Profiles[0].ControlURL
+		}
 	}
-	u, _ := url.Parse(d.Profiles[i].ControlURL)
+	u, _ := url.Parse(controlURL)
 	domain := strings.ToLower(u.Hostname())
 	if domain == "" {
 		domain = "controlplane.tailscale.com"

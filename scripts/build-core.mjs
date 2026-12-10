@@ -23,7 +23,8 @@ function main() {
   }
   const platform = process.platform === 'win32' ? 'windows' : process.platform;
   const arch = process.arch === 'x64' ? 'amd64' : process.arch;
-  const triple = args[1] ?? [...targets].find(([, [os, cpu]]) => os === platform && cpu === arch)?.[0];
+  const envTriple = process.env.TAURI_ENV_TARGET_TRIPLE || process.env.TARGET_TRIPLE;
+  const triple = args[1] ?? (envTriple || [...targets].find(([, [os, cpu]]) => os === platform && cpu === arch)?.[0]);
   const target = targets.get(triple);
   if (!target) throw new Error(`Unsupported target: ${triple ?? `${process.platform}/${process.arch}`}`);
   const [GOOS, GOARCH] = target;
