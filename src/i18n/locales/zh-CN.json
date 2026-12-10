@@ -49,6 +49,9 @@
     "error": "异常"
   },
   "sidebar": {
+    "workspaceLabel": "网关工作台",
+    "zeroIntrusionTitle": "零侵入模式",
+    "zeroIntrusionDesc": "无虚拟网卡 · 不改系统代理，与 Clash / Bettbox 原生共存",
     "sidecarOnline": "核心在线",
     "sidecarOffline": "核心离线",
     "restartCore": "重启核心",
@@ -58,6 +61,21 @@
     "themeDark": "深色",
     "toggleTheme": "切换主题",
     "toggleLanguage": "切换语言"
+  },
+  "window": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "向下还原",
+    "close": "关闭",
+    "switchProfileHint": "查看或切换控制面配置"
+  },
+  "statusbar": {
+    "inboundSummary": "入站 {{enabled}}/{{total}}",
+    "proxyOn": "出站代理开",
+    "proxyOff": "出站代理关",
+    "peersOnline": "{{count}} 节点在线",
+    "openLoginAction": "前往浏览器授权",
+    "restartNow": "立即重启核心"
   },
   "topbar": {
     "selectProfile": "选择控制面配置",

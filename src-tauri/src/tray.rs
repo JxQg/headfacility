@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -5,7 +7,7 @@ use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItem, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, Wry,
+    AppHandle, Manager, Theme, Wry,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -84,9 +86,37 @@ struct Tray {
     copy_ip: MenuItem<Wry>,
     connection: MenuItem<Wry>,
     proxy: MenuItem<Wry>,
-    offline: Image<'static>,
-    online: Image<'static>,
-    pending: Image<'static>,
+    offline_dark: Image<'static>,
+    online_dark: Image<'static>,
+    pending_dark: Image<'static>,
+    offline_light: Image<'static>,
+    online_light: Image<'static>,
+    pending_light: Image<'static>,
+    last_state: Mutex<TrayVisualState>,
+}
+
+#[derive(Clone, Copy)]
+struct TrayVisualState {
+    state: NodeState,
+    theme: Theme,
+}
+
+impl Tray {
+    fn icon_for(&self, state: NodeState, theme: Theme) -> &Image<'static> {
+        let light_bar = matches!(theme, Theme::Light);
+        match (state, light_bar) {
+            (NodeState::Running, true) => &self.online_light,
+            (NodeState::Running, false) => &self.online_dark,
+            (NodeState::Starting | NodeState::NeedsLogin | NodeState::Stopping, true) => {
+                &self.pending_light
+            }
+            (NodeState::Starting | NodeState::NeedsLogin | NodeState::Stopping, false) => {
+                &self.pending_dark
+            }
+            (NodeState::Stopped | NodeState::Error, true) => &self.offline_light,
+            (NodeState::Stopped | NodeState::Error, false) => &self.offline_dark,
+        }
+    }
 }
 
 pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
@@ -108,11 +138,23 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
         .text(OPEN, "Open Main Window")
         .text(QUIT, "Quit")
         .build()?;
-    let offline = Image::from_bytes(include_bytes!("../icons/tray-offline.png"))?;
-    let online = Image::from_bytes(include_bytes!("../icons/tray-online.png"))?;
-    let pending = Image::from_bytes(include_bytes!("../icons/tray-pending.png"))?;
+    let offline_dark = Image::from_bytes(include_bytes!("../icons/tray-offline.png"))?;
+    let online_dark = Image::from_bytes(include_bytes!("../icons/tray-online.png"))?;
+    let pending_dark = Image::from_bytes(include_bytes!("../icons/tray-pending.png"))?;
+    let offline_light = Image::from_bytes(include_bytes!("../icons/tray-offline-light.png"))?;
+    let online_light = Image::from_bytes(include_bytes!("../icons/tray-online-light.png"))?;
+    let pending_light = Image::from_bytes(include_bytes!("../icons/tray-pending-light.png"))?;
+    let initial_theme = app
+        .get_webview_window("main")
+        .and_then(|window| window.theme().ok())
+        .unwrap_or(Theme::Dark);
+    let initial_icon = if matches!(initial_theme, Theme::Light) {
+        pending_light.clone()
+    } else {
+        pending_dark.clone()
+    };
     let icon = TrayIconBuilder::with_id("headfacility")
-        .icon(pending.clone())
+        .icon(initial_icon)
         .tooltip("HeadFacility · Starting")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
@@ -156,9 +198,16 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
         copy_ip,
         connection,
         proxy,
-        offline,
-        online,
-        pending,
+        offline_dark,
+        online_dark,
+        pending_dark,
+        offline_light,
+        online_light,
+        pending_light,
+        last_state: Mutex::new(TrayVisualState {
+            state: NodeState::Starting,
+            theme: initial_theme,
+        }),
     });
     Ok(())
 }
@@ -183,11 +232,12 @@ impl Tray {
         proxy_enabled: bool,
         available: bool,
     ) -> tauri::Result<()> {
-        let icon = match state {
-            NodeState::Running => &self.online,
-            NodeState::Starting | NodeState::NeedsLogin | NodeState::Stopping => &self.pending,
-            NodeState::Stopped | NodeState::Error => &self.offline,
+        let theme = {
+            let mut guard = self.last_state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.state = state;
+            guard.theme
         };
+        let icon = self.icon_for(state, theme);
         let status = format!("HeadFacility · {}", state.title());
         let mut tooltip = status.clone();
         if !hostname.is_empty() {
@@ -216,6 +266,32 @@ impl Tray {
         })?;
         self.proxy.set_enabled(available)?;
         Ok(())
+    }
+}
+
+pub(crate) fn sync_theme(app: &AppHandle, theme: Theme) {
+    if let Some(tray) = app.try_state::<Tray>() {
+        let state = {
+            let mut guard = tray.last_state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.theme = theme;
+            guard.state
+        };
+        let icon = tray.icon_for(state, theme);
+        if let Err(error) = tray.icon.set_icon(Some(icon.clone())) {
+            eprintln!("Could not update themed tray icon: {error}");
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let bytes: &[u8] = if matches!(theme, Theme::Light) {
+            include_bytes!("../icons/app-light.png")
+        } else {
+            include_bytes!("../icons/app-dark.png")
+        };
+        if let Ok(icon) = Image::from_bytes(bytes) {
+            if let Err(error) = window.set_icon(icon) {
+                eprintln!("Could not update themed window icon: {error}");
+            }
+        }
     }
 }
 

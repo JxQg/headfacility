@@ -49,6 +49,9 @@
     "error": "Error"
   },
   "sidebar": {
+    "workspaceLabel": "Gateway Workspace",
+    "zeroIntrusionTitle": "Zero-Intrusion Mode",
+    "zeroIntrusionDesc": "No TUN adapter or system proxy changes; coexists with Clash / Bettbox",
     "sidecarOnline": "Core Online",
     "sidecarOffline": "Core Offline",
     "restartCore": "Restart Core",
@@ -58,6 +61,21 @@
     "themeDark": "Dark",
     "toggleTheme": "Switch theme",
     "toggleLanguage": "Switch language"
+  },
+  "window": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close",
+    "switchProfileHint": "Inspect or switch control plane profiles"
+  },
+  "statusbar": {
+    "inboundSummary": "Inbound {{enabled}}/{{total}}",
+    "proxyOn": "Proxy On",
+    "proxyOff": "Proxy Off",
+    "peersOnline": "{{count}} peers online",
+    "openLoginAction": "Open Browser Login",
+    "restartNow": "Restart Core Now"
   },
   "topbar": {
     "selectProfile": "Select profile",

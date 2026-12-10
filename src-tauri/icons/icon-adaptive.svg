@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .card { fill: url(#hf-light); stroke: #D7DDE6; }
+    .ink { fill: #1E2024; }
+    .muted { fill: #D5D3D0; }
+    .rose { fill: #E26B96; }
+    @media (prefers-color-scheme: dark) {
+      .card { fill: url(#hf-dark); stroke: #2B3242; }
+      .ink { fill: #F1EFEA; }
+      .muted { fill: #363C49; }
+      .rose { fill: #F8B5CB; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="hf-light" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F4F6F9"/>
+    </linearGradient>
+    <linearGradient id="hf-dark" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1C202B"/>
+      <stop offset="100%" stop-color="#13161E"/>
+    </linearGradient>
+  </defs>
+  <rect class="card" x="1.5" y="1.5" width="61" height="61" rx="15" stroke-width="1.5"/>
+  <circle class="rose" cx="18.5" cy="18.5" r="5.2"/>
+  <circle class="ink" cx="32" cy="18.5" r="4.6"/>
+  <circle class="ink" cx="45.5" cy="18.5" r="4.6"/>
+  <circle class="ink" cx="18.5" cy="32" r="4.6"/>
+  <rect class="ink" x="27.4" y="27.4" width="22.7" height="9.2" rx="4.6"/>
+  <circle class="rose" cx="45.5" cy="32" r="2.25"/>
+  <circle class="ink" cx="18.5" cy="45.5" r="4.6"/>
+  <circle class="muted" cx="32" cy="45.5" r="4.6"/>
+  <circle class="muted" cx="45.5" cy="45.5" r="4.6"/>
+</svg>

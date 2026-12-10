@@ -7,7 +7,7 @@ export const ToastHost: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-[60] flex max-w-sm flex-col gap-2">
+    <div className="pointer-events-none fixed right-4 bottom-10 z-[60] flex max-w-sm flex-col gap-2">
       {toasts.map((toast) => {
         const styles =
           toast.kind === "success"
