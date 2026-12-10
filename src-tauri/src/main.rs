@@ -62,6 +62,15 @@ fn main() -> tauri::Result<()> {
         .setup(|app| {
             app.manage(SidecarManager::new(app.handle())?);
             tray::install(app.handle())?;
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                if let Err(error) = window.set_decorations(false) {
+                    eprintln!("Could not configure custom Windows title bar: {error}");
+                }
+                if let Ok(theme) = window.theme() {
+                    tray::sync_theme(app.handle(), theme);
+                }
+            }
             let app = app.handle().clone();
             let minimized = std::env::args_os().any(|arg| arg == "--minimized");
             let autostart = std::env::args_os().any(|arg| arg == "--autostart");
@@ -73,15 +82,21 @@ fn main() -> tauri::Result<()> {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if window.state::<SidecarManager>().close_to_tray() {
-                        if let Err(error) = window.hide() {
-                            eprintln!("Could not hide the main window: {error}");
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if window.state::<SidecarManager>().close_to_tray() {
+                            if let Err(error) = window.hide() {
+                                eprintln!("Could not hide the main window: {error}");
+                            }
+                        } else {
+                            quit(window.app_handle());
                         }
-                    } else {
-                        quit(window.app_handle());
                     }
+                    WindowEvent::ThemeChanged(theme) => {
+                        tray::sync_theme(window.app_handle(), *theme);
+                    }
+                    _ => {}
                 }
             }
         })

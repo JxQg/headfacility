@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   copyText,
   coreApi,
@@ -126,6 +127,11 @@ function applyThemeToDom(theme: ThemeMode) {
     localStorage.setItem("headfacility.theme", theme);
   } catch {
     // ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    void getCurrentWindow()
+      .setTheme(theme === "system" ? null : theme)
+      .catch(() => undefined);
   }
 }
 
