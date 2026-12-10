@@ -15,6 +15,7 @@ use crate::{
 
 #[tauri::command]
 pub(crate) async fn core_request(
+    app: AppHandle,
     manager: State<'_, SidecarManager>,
     method: String,
     path: String,
@@ -36,9 +37,9 @@ pub(crate) async fn core_request(
         method == Method::POST && path.split('?').next() == Some("/api/v1/config/import");
     let result = manager.request(method, &path, body).await?;
     if settings_changed {
-        manager.update_settings(&result);
+        manager.update_settings(&app, &result);
     } else if configuration_imported {
-        manager.refresh_settings().await;
+        manager.refresh_settings(&app).await;
     }
     Ok(result)
 }

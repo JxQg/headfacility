@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 
 use reqwest::{Method, Url};
 use serde::Deserialize;
@@ -21,6 +21,62 @@ const PROXY: &str = "proxy";
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TrayLocale {
+    #[default]
+    ZhCn,
+    EnUs,
+}
+
+impl TrayLocale {
+    fn from_language(language: &str) -> Self {
+        if language
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("en"))
+        {
+            Self::EnUs
+        } else {
+            Self::ZhCn
+        }
+    }
+
+    fn menu_labels(self, state: NodeState, proxy_enabled: bool) -> TrayLabels {
+        let connected = state.is_connected();
+        match self {
+            Self::ZhCn => TrayLabels {
+                copy_ip: "复制 Tailnet IP",
+                connection: if connected { "断开连接" } else { "连接" },
+                proxy: if proxy_enabled {
+                    "关闭出站本地代理"
+                } else {
+                    "开启出站本地代理"
+                },
+                open: "打开主窗口",
+                quit: "退出",
+            },
+            Self::EnUs => TrayLabels {
+                copy_ip: "Copy Tailnet IP",
+                connection: if connected { "Disconnect" } else { "Connect" },
+                proxy: if proxy_enabled {
+                    "Disable outbound local proxy"
+                } else {
+                    "Enable outbound local proxy"
+                },
+                open: "Open Main Window",
+                quit: "Quit",
+            },
+        }
+    }
+}
+
+struct TrayLabels {
+    copy_ip: &'static str,
+    connection: &'static str,
+    proxy: &'static str,
+    open: &'static str,
+    quit: &'static str,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NodeState {
@@ -37,14 +93,20 @@ impl NodeState {
         matches!(self, Self::Starting | Self::NeedsLogin | Self::Running)
     }
 
-    fn title(self) -> &'static str {
-        match self {
-            Self::Stopped => "Offline",
-            Self::Starting => "Starting",
-            Self::NeedsLogin => "Needs login",
-            Self::Running => "Online",
-            Self::Stopping => "Stopping",
-            Self::Error => "Error",
+    fn title(self, locale: TrayLocale) -> &'static str {
+        match (locale, self) {
+            (TrayLocale::ZhCn, Self::Stopped) => "已离线",
+            (TrayLocale::ZhCn, Self::Starting) => "启动中",
+            (TrayLocale::ZhCn, Self::NeedsLogin) => "等待登录",
+            (TrayLocale::ZhCn, Self::Running) => "在线",
+            (TrayLocale::ZhCn, Self::Stopping) => "停止中",
+            (TrayLocale::ZhCn, Self::Error) => "异常",
+            (TrayLocale::EnUs, Self::Stopped) => "Offline",
+            (TrayLocale::EnUs, Self::Starting) => "Starting",
+            (TrayLocale::EnUs, Self::NeedsLogin) => "Needs login",
+            (TrayLocale::EnUs, Self::Running) => "Online",
+            (TrayLocale::EnUs, Self::Stopping) => "Stopping",
+            (TrayLocale::EnUs, Self::Error) => "Error",
         }
     }
 }
@@ -86,19 +148,55 @@ struct Tray {
     copy_ip: MenuItem<Wry>,
     connection: MenuItem<Wry>,
     proxy: MenuItem<Wry>,
+    open: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
     offline_dark: Image<'static>,
     online_dark: Image<'static>,
     pending_dark: Image<'static>,
     offline_light: Image<'static>,
     online_light: Image<'static>,
     pending_light: Image<'static>,
-    last_state: Mutex<TrayVisualState>,
+    last_state: Mutex<TrayState>,
 }
 
-#[derive(Clone, Copy)]
-struct TrayVisualState {
+#[derive(Clone)]
+struct TrayState {
     state: NodeState,
+    ip: String,
+    hostname: String,
+    proxy_enabled: bool,
+    available: bool,
     theme: Theme,
+    locale: TrayLocale,
+}
+
+impl TrayState {
+    fn starting(theme: Theme) -> Self {
+        Self {
+            state: NodeState::Starting,
+            ip: String::new(),
+            hostname: String::new(),
+            proxy_enabled: false,
+            available: false,
+            theme,
+            locale: TrayLocale::default(),
+        }
+    }
+
+    fn status_text(&self) -> String {
+        format!("HeadFacility · {}", self.state.title(self.locale))
+    }
+
+    fn tooltip(&self, status: &str) -> String {
+        let mut tooltip = status.to_owned();
+        for part in [&self.hostname, &self.ip] {
+            if !part.is_empty() {
+                tooltip.push_str(" · ");
+                tooltip.push_str(part);
+            }
+        }
+        tooltip
+    }
 }
 
 impl Tray {
@@ -120,23 +218,33 @@ impl Tray {
 }
 
 pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItemBuilder::with_id(STATUS, "HeadFacility · Starting")
+    let initial_theme = app
+        .get_webview_window("main")
+        .and_then(|window| window.theme().ok())
+        .unwrap_or(Theme::Dark);
+    let initial_state = TrayState::starting(initial_theme);
+    let status_text = initial_state.status_text();
+    let labels = initial_state
+        .locale
+        .menu_labels(initial_state.state, initial_state.proxy_enabled);
+    let status = MenuItemBuilder::with_id(STATUS, &status_text)
         .enabled(false)
         .build(app)?;
-    let copy_ip = MenuItemBuilder::with_id(COPY_IP, "Copy Tailnet IP")
+    let copy_ip = MenuItemBuilder::with_id(COPY_IP, labels.copy_ip)
         .enabled(false)
         .build(app)?;
-    let connection = MenuItemBuilder::with_id(CONNECTION, "Connect")
+    let connection = MenuItemBuilder::with_id(CONNECTION, labels.connection)
         .enabled(false)
         .build(app)?;
-    let proxy = MenuItemBuilder::with_id(PROXY, "Enable outbound local proxy")
+    let proxy = MenuItemBuilder::with_id(PROXY, labels.proxy)
         .enabled(false)
         .build(app)?;
+    let open = MenuItemBuilder::with_id(OPEN, labels.open).build(app)?;
+    let quit_item = MenuItemBuilder::with_id(QUIT, labels.quit).build(app)?;
     let menu = MenuBuilder::new(app)
         .items(&[&status, &copy_ip, &connection, &proxy])
         .separator()
-        .text(OPEN, "Open Main Window")
-        .text(QUIT, "Quit")
+        .items(&[&open, &quit_item])
         .build()?;
     let offline_dark = Image::from_bytes(include_bytes!("../icons/tray-offline.png"))?;
     let online_dark = Image::from_bytes(include_bytes!("../icons/tray-online.png"))?;
@@ -144,10 +252,6 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     let offline_light = Image::from_bytes(include_bytes!("../icons/tray-offline-light.png"))?;
     let online_light = Image::from_bytes(include_bytes!("../icons/tray-online-light.png"))?;
     let pending_light = Image::from_bytes(include_bytes!("../icons/tray-pending-light.png"))?;
-    let initial_theme = app
-        .get_webview_window("main")
-        .and_then(|window| window.theme().ok())
-        .unwrap_or(Theme::Dark);
     let initial_icon = if matches!(initial_theme, Theme::Light) {
         pending_light.clone()
     } else {
@@ -155,7 +259,7 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     };
     let icon = TrayIconBuilder::with_id("headfacility")
         .icon(initial_icon)
-        .tooltip("HeadFacility · Starting")
+        .tooltip(status_text)
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_tray_icon_event(|tray, event| {
@@ -198,16 +302,15 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
         copy_ip,
         connection,
         proxy,
+        open,
+        quit: quit_item,
         offline_dark,
         online_dark,
         pending_dark,
         offline_light,
         online_light,
         pending_light,
-        last_state: Mutex::new(TrayVisualState {
-            state: NodeState::Starting,
-            theme: initial_theme,
-        }),
+        last_state: Mutex::new(initial_state),
     });
     Ok(())
 }
@@ -224,60 +327,63 @@ pub(crate) fn show_main(app: &AppHandle) {
 }
 
 impl Tray {
-    fn update(
-        &self,
-        state: NodeState,
-        ip: &str,
-        hostname: &str,
-        proxy_enabled: bool,
-        available: bool,
-    ) -> tauri::Result<()> {
-        let theme = {
-            let mut guard = self.last_state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.state = state;
-            guard.theme
-        };
-        let icon = self.icon_for(state, theme);
-        let status = format!("HeadFacility · {}", state.title());
-        let mut tooltip = status.clone();
-        if !hostname.is_empty() {
-            tooltip.push_str(" · ");
-            tooltip.push_str(hostname);
-        }
-        if !ip.is_empty() {
-            tooltip.push_str(" · ");
-            tooltip.push_str(ip);
-        }
-        self.icon.set_icon(Some(icon.clone()))?;
-        self.icon.set_tooltip(Some(tooltip))?;
+    fn update_state(&self, update: impl FnOnce(&mut TrayState)) -> TrayState {
+        let mut state = self.last_state.lock().unwrap_or_else(|e| e.into_inner());
+        update(&mut state);
+        state.clone()
+    }
+
+    fn render_menu(&self, state: &TrayState) -> tauri::Result<()> {
+        let status = state.status_text();
+        let labels = state.locale.menu_labels(state.state, state.proxy_enabled);
+        self.icon.set_tooltip(Some(state.tooltip(&status)))?;
         self.status.set_text(status)?;
-        self.copy_ip.set_enabled(available && !ip.is_empty())?;
-        self.connection.set_text(if state.is_connected() {
-            "Disconnect"
-        } else {
-            "Connect"
-        })?;
+        self.copy_ip.set_text(labels.copy_ip)?;
+        self.copy_ip
+            .set_enabled(state.available && !state.ip.is_empty())?;
+        self.connection.set_text(labels.connection)?;
         self.connection
-            .set_enabled(available && !matches!(state, NodeState::Stopping))?;
-        self.proxy.set_text(if proxy_enabled {
-            "Disable outbound local proxy"
-        } else {
-            "Enable outbound local proxy"
-        })?;
-        self.proxy.set_enabled(available)?;
+            .set_enabled(state.available && !matches!(state.state, NodeState::Stopping))?;
+        self.proxy.set_text(labels.proxy)?;
+        self.proxy.set_enabled(state.available)?;
+        self.open.set_text(labels.open)?;
+        self.quit.set_text(labels.quit)?;
         Ok(())
     }
 }
 
+fn update_tray(
+    app: &AppHandle,
+    update: impl FnOnce(&AppHandle, &Tray) -> tauri::Result<()> + Send + 'static,
+) -> tauri::Result<()> {
+    // Serialize cache changes and native menu updates on the UI thread.
+    let (send, receive) = mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(update(&handle, &handle.state::<Tray>()));
+    })?;
+    receive
+        .recv()
+        .map_err(|_| tauri::Error::FailedToReceiveMessage)?
+}
+
+pub(crate) fn sync_language(app: &AppHandle, language: &str) {
+    let locale = TrayLocale::from_language(language);
+    if let Err(error) = update_tray(app, move |_, tray| {
+        let state = tray.update_state(|state| state.locale = locale);
+        tray.render_menu(&state)
+    }) {
+        eprintln!("Could not update tray language: {error}");
+    }
+}
+
 pub(crate) fn sync_theme(app: &AppHandle, theme: Theme) {
-    if let Some(tray) = app.try_state::<Tray>() {
-        let state = {
-            let mut guard = tray.last_state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.theme = theme;
-            guard.state
-        };
-        let icon = tray.icon_for(state, theme);
-        if let Err(error) = tray.icon.set_icon(Some(icon.clone())) {
+    if app.try_state::<Tray>().is_some() {
+        if let Err(error) = update_tray(app, move |_, tray| {
+            let state = tray.update_state(|state| state.theme = theme);
+            let icon = tray.icon_for(state.state, state.theme);
+            tray.icon.set_icon(Some(icon.clone()))
+        }) {
             eprintln!("Could not update themed tray icon: {error}");
         }
     }
@@ -302,9 +408,30 @@ pub(crate) fn sync(
     hostname: String,
     proxy_enabled: bool,
 ) -> tauri::Result<()> {
-    let available = app.state::<SidecarManager>().state().running;
-    app.state::<Tray>()
-        .update(state, &ip, &hostname, proxy_enabled, available)
+    update_status(app, state, ip, hostname, proxy_enabled, true)
+}
+
+fn update_status(
+    app: &AppHandle,
+    node_state: NodeState,
+    ip: String,
+    hostname: String,
+    proxy_enabled: bool,
+    has_snapshot: bool,
+) -> tauri::Result<()> {
+    update_tray(app, move |app, tray| {
+        let available = has_snapshot && app.state::<SidecarManager>().state().running;
+        let state = tray.update_state(|state| {
+            state.state = node_state;
+            state.ip = ip;
+            state.hostname = hostname;
+            state.proxy_enabled = proxy_enabled;
+            state.available = available;
+        });
+        let icon = tray.icon_for(state.state, state.theme);
+        tray.icon.set_icon(Some(icon.clone()))?;
+        tray.render_menu(&state)
+    })
 }
 
 pub(crate) fn apply_snapshot(app: &AppHandle, payload: &Value) -> Result<(), String> {
@@ -332,7 +459,7 @@ pub(crate) fn sidecar_offline(app: &AppHandle) {
 }
 
 fn update_unavailable(app: &AppHandle, state: NodeState) {
-    if let Err(error) = app.state::<Tray>().update(state, "", "", false, false) {
+    if let Err(error) = update_status(app, state, String::new(), String::new(), false, false) {
         eprintln!("Could not update tray: {error}");
     }
 }
@@ -411,4 +538,102 @@ async fn perform(app: &AppHandle, action: &str) -> Result<(), String> {
         Snapshot { outbound, ..status }
     };
     update_snapshot(app, &updated).map_err(|error| format!("TRAY_UPDATE_FAILED: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_english_prefix_and_defaults_to_chinese() {
+        assert_eq!(TrayLocale::default(), TrayLocale::ZhCn);
+        for language in ["en-US", "en", "EN-gb", "eN_AU", "Enn"] {
+            assert_eq!(TrayLocale::from_language(language), TrayLocale::EnUs);
+        }
+        for language in ["zh-CN", "zh-TW", "fr-FR", "", "e", "中文", "e中", "💬"] {
+            assert_eq!(TrayLocale::from_language(language), TrayLocale::ZhCn);
+        }
+    }
+
+    #[test]
+    fn localizes_all_node_state_titles() {
+        for (state, zh, en) in [
+            (NodeState::Stopped, "已离线", "Offline"),
+            (NodeState::Starting, "启动中", "Starting"),
+            (NodeState::NeedsLogin, "等待登录", "Needs login"),
+            (NodeState::Running, "在线", "Online"),
+            (NodeState::Stopping, "停止中", "Stopping"),
+            (NodeState::Error, "异常", "Error"),
+        ] {
+            assert_eq!(state.title(TrayLocale::ZhCn), zh);
+            assert_eq!(state.title(TrayLocale::EnUs), en);
+        }
+    }
+
+    #[test]
+    fn localizes_menu_labels_for_all_connection_and_proxy_states() {
+        for (state, connected) in [
+            (NodeState::Stopped, false),
+            (NodeState::Starting, true),
+            (NodeState::NeedsLogin, true),
+            (NodeState::Running, true),
+            (NodeState::Stopping, false),
+            (NodeState::Error, false),
+        ] {
+            for proxy_enabled in [false, true] {
+                let zh = TrayLocale::ZhCn.menu_labels(state, proxy_enabled);
+                assert_eq!(zh.copy_ip, "复制 Tailnet IP");
+                assert_eq!(zh.open, "打开主窗口");
+                assert_eq!(zh.quit, "退出");
+                assert_eq!(zh.connection, if connected { "断开连接" } else { "连接" });
+                assert_eq!(
+                    zh.proxy,
+                    if proxy_enabled {
+                        "关闭出站本地代理"
+                    } else {
+                        "开启出站本地代理"
+                    }
+                );
+
+                let en = TrayLocale::EnUs.menu_labels(state, proxy_enabled);
+                assert_eq!(en.copy_ip, "Copy Tailnet IP");
+                assert_eq!(en.open, "Open Main Window");
+                assert_eq!(en.quit, "Quit");
+                assert_eq!(
+                    en.connection,
+                    if connected { "Disconnect" } else { "Connect" }
+                );
+                assert_eq!(
+                    en.proxy,
+                    if proxy_enabled {
+                        "Disable outbound local proxy"
+                    } else {
+                        "Enable outbound local proxy"
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn language_changes_preserve_host_and_ip_in_tooltip() {
+        let mut state = TrayState::starting(Theme::Dark);
+        assert_eq!(state.tooltip(&state.status_text()), "HeadFacility · 启动中");
+
+        state.state = NodeState::Running;
+        state.hostname = "workstation".into();
+        state.ip = "100.64.0.1".into();
+        assert_eq!(state.status_text(), "HeadFacility · 在线");
+        assert_eq!(
+            state.tooltip(&state.status_text()),
+            "HeadFacility · 在线 · workstation · 100.64.0.1"
+        );
+
+        state.locale = TrayLocale::EnUs;
+        assert_eq!(state.status_text(), "HeadFacility · Online");
+        assert_eq!(
+            state.tooltip(&state.status_text()),
+            "HeadFacility · Online · workstation · 100.64.0.1"
+        );
+    }
 }

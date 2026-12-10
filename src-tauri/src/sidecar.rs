@@ -121,9 +121,12 @@ impl SidecarManager {
         self.close_to_tray.load(Ordering::Acquire)
     }
 
-    pub(crate) fn update_settings(&self, settings: &Value) {
+    pub(crate) fn update_settings(&self, app: &AppHandle, settings: &Value) {
         if let Some(enabled) = settings["closeToTray"].as_bool() {
             self.close_to_tray.store(enabled, Ordering::Release);
+        }
+        if let Some(language) = settings["language"].as_str() {
+            tray::sync_language(app, language);
         }
     }
 
@@ -212,7 +215,7 @@ impl SidecarManager {
 
     pub(crate) async fn restart(&self, app: &AppHandle) -> Result<SidecarState, String> {
         let state = self.start(app, true).await?;
-        self.refresh_settings().await;
+        self.refresh_settings(app).await;
         Ok(state)
     }
 
@@ -332,11 +335,11 @@ impl SidecarManager {
         }
     }
 
-    pub(crate) async fn refresh_settings(&self) -> Option<Value> {
+    pub(crate) async fn refresh_settings(&self, app: &AppHandle) -> Option<Value> {
         let request = self.request(Method::GET, "/api/v1/settings", None);
         match timeout(Duration::from_secs(3), request).await {
             Ok(Ok(settings)) => {
-                self.update_settings(&settings);
+                self.update_settings(app, &settings);
                 Some(settings)
             }
             Ok(Err(error)) => {
@@ -362,7 +365,7 @@ pub(crate) async fn initialize(app: AppHandle, autostart: bool) {
             .await;
     });
     let settings = match manager.start(&app, false).await {
-        Ok(_) => manager.refresh_settings().await,
+        Ok(_) => manager.refresh_settings(&app).await,
         Err(error) => {
             eprintln!("Could not start HeadFacility Core: {error}");
             None
