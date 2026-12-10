@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create a draft release (when publishing manually)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            goos: windows
+            goarch: amd64
+            sidecar_name: headfacility-core-x86_64-pc-windows-msvc.exe
+            artifact_name: headfacility-windows-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+            sidecar_name: headfacility-core-aarch64-apple-darwin
+            artifact_name: headfacility-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
+            sidecar_name: headfacility-core-x86_64-apple-darwin
+            artifact_name: headfacility-macos-x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          key: ${{ matrix.target }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Go sidecar (${{ matrix.goos }}/${{ matrix.goarch }})
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          TARGET_TRIPLE: ${{ matrix.target }}
+          TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          node scripts/build-core.mjs --target "${{ matrix.target }}"
+          SIDECAR_PATH="src-tauri/binaries/${{ matrix.sidecar_name }}"
+          if [ ! -f "$SIDECAR_PATH" ]; then
+            echo "Expected sidecar at $SIDECAR_PATH not found after build-core.mjs" >&2
+            ls -la src-tauri/binaries || true
+            exit 1
+          fi
+          ls -lh "$SIDECAR_PATH"
+
+      - name: Build Tauri installers (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm tauri build --target ${{ matrix.target }} --bundles nsis,msi
+
+          New-Item -ItemType Directory -Force -Path release-staging | Out-Null
+
+          $bundleRoot = "src-tauri/target/${{ matrix.target }}/release/bundle"
+          Get-ChildItem -Path "$bundleRoot/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue |
+            Copy-Item -Destination release-staging/
+          Get-ChildItem -Path "$bundleRoot/msi" -Filter "*.msi" -ErrorAction SilentlyContinue |
+            Copy-Item -Destination release-staging/
+
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $portableDir = "release-staging/HeadFacility_${version}_x64-portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          $releaseDir = "src-tauri/target/${{ matrix.target }}/release"
+          $appExe = Get-ChildItem -Path $releaseDir -Filter "*.exe" |
+            Where-Object { $_.Name -notlike "headfacility-core*" } |
+            Select-Object -First 1
+          if (-not $appExe) {
+            throw "Could not locate built HeadFacility executable in $releaseDir"
+          }
+          Copy-Item -Path $appExe.FullName -Destination "$portableDir/$($appExe.Name)"
+          Copy-Item -Path "src-tauri/binaries/${{ matrix.sidecar_name }}" -Destination "$portableDir/headfacility-core.exe"
+          Copy-Item -Path "LICENSE" -Destination "$portableDir/LICENSE"
+
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "release-staging/HeadFacility_${version}_x64-portable.zip" -Force
+          Remove-Item -Recurse -Force $portableDir
+
+          Get-ChildItem -Path release-staging
+
+      - name: Build Tauri DMG (macOS)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          # Unset empty Apple signing/notarization variables so unsigned/ad-hoc builds succeed cleanly.
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!var:-}" ]; then
+              unset "$var"
+            fi
+          done
+
+          pnpm tauri build --target "${{ matrix.target }}" --bundles dmg
+
+          mkdir -p release-staging
+          cp src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg release-staging/
+          ls -lh release-staging
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  publish:
+    name: Checksums & GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: headfacility-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
