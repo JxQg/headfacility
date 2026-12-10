@@ -6,6 +6,14 @@
 
 ---
 
+## Interface Preview
+
+| Light Mode | Dark Mode |
+| --- | --- |
+| ![HeadFacility Light Mode](./docs/images/preview-light.png) | ![HeadFacility Dark Mode](./docs/images/preview-dark.png) |
+
+---
+
 ## Why HeadFacility?
 
 Running the official Tailscale client alongside proxy tools such as **Clash Verge**, **Bettbox**, or **Mihomo** often causes TUN adapter conflicts, routing table races, or Fake-IP DNS loops. HeadFacility embeds `tsnet` inside a single userspace sidecar (`headfacility-core`) managed by a lightweight Tauri v2 desktop shell, leaving your host networking stack completely untouched.
@@ -38,7 +46,7 @@ Running the official Tailscale client alongside proxy tools such as **Clash Verg
 - **Multi-Profile Headscale Support**: Maintain separate profiles for different Headscale servers or official Tailscale, each with isolated `tailscaled.state` storage, Pre-Auth Key login, or interactive browser login URL.
 - **QR Code Sharing**: Generate scannable QR codes for published HTTP/TCP endpoints so mobile devices on the same tailnet can open them immediately.
 - **Mihomo / Clash Coexistence Helper**: Generate ready-to-paste YAML rules and JavaScript override snippets for your Headscale control domain so control-plane and DERP traffic stays direct.
-- **Desktop Ergonomics**: Tray icon status sync, close-to-tray, optional silent launch at login, bilingual UI (`en-US` / `zh-CN`), light/dark/system themes, Netcheck diagnostics, and sanitized config/diagnostics export.
+- **Desktop Ergonomics**: System tray menu dynamically syncs language (`en-US` / `zh-CN`) and light/dark status icons with the app, plus close-to-tray, optional silent launch at login, bilingual UI, light/dark/system themes, Netcheck diagnostics, and sanitized config/diagnostics export.
 
 ---
 

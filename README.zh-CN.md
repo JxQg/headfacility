@@ -6,6 +6,14 @@
 
 ---
 
+## 界面预览
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| ![HeadFacility 浅色模式](./docs/images/preview-light.png) | ![HeadFacility 深色模式](./docs/images/preview-dark.png) |
+
+---
+
 ## 为什么选择 HeadFacility？
 
 在同时运行 **Clash Verge**、**Bettbox** 或 **Mihomo** 等代理客户端的电脑上安装官方 Tailscale 客户端，常会遇到虚拟网卡冲突、路由表竞争或 Fake-IP DNS 回环问题。HeadFacility 将 `tsnet` 封装在由 Tauri v2 桌面壳托管的纯用户态 Sidecar（`headfacility-core`）进程中，不改动任何系统网络栈配置。
@@ -38,7 +46,7 @@
 - **多 Profile Headscale 管理**：支持多个 Headscale 服务器与官方 Tailscale 并存，状态目录相互隔离；支持 Pre-Auth Key 与交互式浏览器登录两种认证方式。
 - **二维码分享**：为已发布的服务生成可扫码访问的二维码，便于同内网手机或平板快速打开。
 - **Mihomo / Clash 共存助手**：根据当前 Profile 的控制面域名一键生成 YAML 直连规则与 JS 覆写片段。
-- **桌面体验**：系统托盘状态同步、关闭最小化到托盘、可选开机静默自启、中英文切换、明暗主题、Netcheck 网络诊断及脱敏配置导入导出。
+- **桌面体验**：系统托盘菜单随应用动态同步语言（`zh-CN` / `en-US`）与深浅色状态图标，支持关闭最小化到托盘、可选开机静默自启、中英文切换、明暗主题、Netcheck 网络诊断及脱敏配置导入导出。
 
 ---
 
