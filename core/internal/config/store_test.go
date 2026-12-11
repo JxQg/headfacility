@@ -52,6 +52,18 @@ func TestAtomicPersistenceAndSanitizedExport(t *testing.T) {
 	if err := s.Update(func(d *model.ConfigExportBundle) error { d.Profiles[0].ID = "../escape"; return nil }); err == nil {
 		t.Fatal("invalid write succeeded")
 	}
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Profiles[0].ControlURL = "https://hs.example:99999"
+		return nil
+	}); err == nil {
+		t.Fatal("invalid controlUrl port succeeded")
+	}
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Profiles[0].CustomProxyURL = "http://127.0.0.1:70000"
+		return nil
+	}); err == nil {
+		t.Fatal("invalid customProxyUrl port succeeded")
+	}
 	current, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil || string(current) != string(raw) {
 		t.Fatal("rejected update changed persisted file")

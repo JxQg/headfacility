@@ -16,10 +16,10 @@ import (
 )
 
 type NodeView struct {
-	State                                       model.NodeState
-	LoginURL, Hostname, DNSName, DERPRegionCode string
-	IPs                                         []string
-	Peers                                       []model.PeerInfo
+	State                                                  model.NodeState
+	LoginURL, LastError, Hostname, DNSName, DERPRegionCode string
+	IPs                                                    []string
+	Peers                                                  []model.PeerInfo
 }
 
 type Node interface {
@@ -73,6 +73,7 @@ type activeNode struct {
 	done         chan struct{}
 	node         Node
 	view         NodeView
+	loginSeq     uint64
 	started      time.Time
 	netcheck     model.NetcheckResult
 	checks       sync.WaitGroup
@@ -102,7 +103,7 @@ func (e *Engine) Connect(id, key string) (model.NodeStatus, error) {
 		return model.NodeStatus{}, &model.APIError{Status: 503, Code: "SHUTTING_DOWN", Message: "Core is shutting down"}
 	}
 	e.mu.Lock()
-	already := e.active != nil && e.active.id == id && (e.state == model.Running || ((e.state == model.Starting || e.state == model.NeedsLogin) && key == ""))
+	already := key == "" && e.active != nil && e.active.id == id && (e.state == model.Running || e.state == model.Starting || e.state == model.NeedsLogin)
 	e.mu.Unlock()
 	if already {
 		return e.Status(), nil
@@ -169,7 +170,7 @@ func (e *Engine) run(a *activeNode, p model.StoredProfile, dir, key string) {
 			if a.ctx.Err() == nil {
 				msg := "Tailnet event stream closed"
 				if errors.Is(err, errControlRejected) {
-					msg = errControlRejected.Error()
+					msg = err.Error()
 				}
 				e.nodeError(a, msg)
 				return
@@ -200,9 +201,11 @@ func (e *Engine) acceptLogin(a *activeNode, u string) {
 	if a.ctx.Err() != nil || e.active != a || (e.state == model.NeedsLogin && a.view.LoginURL == u) {
 		return
 	}
+	a.loginSeq++
 	a.view.LoginURL = u
 	a.started = time.Time{}
 	e.state = model.NeedsLogin
+	e.lastError = ""
 	e.closeRulesLocked(a)
 	e.Hub.Publish("login_url", model.LoginEvent{ProfileID: a.id, URL: u})
 	e.emitStatusLocked()
@@ -224,6 +227,13 @@ func (e *Engine) nodeError(a *activeNode, msg string) {
 }
 
 func (e *Engine) refresh(a *activeNode, n Node) {
+	e.mu.Lock()
+	if e.active != a || a.ctx.Err() != nil {
+		e.mu.Unlock()
+		return
+	}
+	seqBefore := a.loginSeq
+	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(a.ctx, time.Second)
 	defer cancel()
 	v, err := n.View(ctx)
@@ -236,14 +246,26 @@ func (e *Engine) refresh(a *activeNode, n Node) {
 	if v.IPs == nil {
 		v.IPs = []string{}
 	}
+	if v.State == model.NeedsLogin && v.LoginURL == "" {
+		v.State = model.Starting
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.active != a || a.ctx.Err() != nil {
+	if e.active != a || a.ctx.Err() != nil || a.loginSeq != seqBefore {
 		return
 	}
-	oldState, old := e.state, a.view
+	oldState, oldLastError, old := e.state, e.lastError, a.view
 	a.view = v
 	e.state = v.State
+	switch v.State {
+	case model.Running, model.NeedsLogin, model.Stopped:
+		e.lastError = ""
+	case model.Starting:
+		e.lastError = v.LastError
+		if v.LastError != "" && v.LastError != oldLastError {
+			e.Logs.Add("warn", "tsnet", "", v.LastError, nil)
+		}
+	}
 	if v.State == model.NeedsLogin && v.LoginURL != "" && v.LoginURL != old.LoginURL {
 		e.Hub.Publish("login_url", model.LoginEvent{ProfileID: a.id, URL: v.LoginURL})
 	}
@@ -266,7 +288,7 @@ func (e *Engine) refresh(a *activeNode, n Node) {
 	if !reflect.DeepEqual(v.Peers, old.Peers) {
 		e.Hub.Publish("peers", v.Peers)
 	}
-	if oldState != e.state || !reflect.DeepEqual(v, old) {
+	if oldState != e.state || oldLastError != e.lastError || !reflect.DeepEqual(v, old) {
 		e.emitStatusLocked()
 	}
 }

@@ -91,7 +91,8 @@
     "loginRequiredDesc": "控制面已生成节点注册链接，请在浏览器中完成授权以接入虚拟内网。",
     "openBrowserLogin": "打开浏览器登录",
     "copyLoginUrl": "复制登录链接",
-    "nodeErrorPrefix": "节点错误"
+    "nodeErrorPrefix": "节点错误",
+    "nodeWarningPrefix": "连接诊断"
   },
   "inbound": {
     "title": "入站服务发布",

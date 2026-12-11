@@ -91,7 +91,8 @@
     "loginRequiredDesc": "The control plane issued a registration URL. Complete authorization in your browser to join the Tailnet.",
     "openBrowserLogin": "Open Browser Login",
     "copyLoginUrl": "Copy Login URL",
-    "nodeErrorPrefix": "Node Error"
+    "nodeErrorPrefix": "Node Error",
+    "nodeWarningPrefix": "Connection Notice"
   },
   "inbound": {
     "title": "Inbound Service Exposure",
