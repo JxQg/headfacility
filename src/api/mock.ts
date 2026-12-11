@@ -47,6 +47,45 @@ type Listener<T> = (payload: T) => void;
 const nowIso = () => new Date().toISOString();
 const agoIso = (sec: number) => new Date(Date.now() - sec * 1000).toISOString();
 
+function validateProxyUrl(proxyMode: "direct" | "custom", raw?: string): string {
+  if (proxyMode === "direct") return "";
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    throw new Error("INVALID_REQUEST: customProxyUrl must be an HTTP(S) proxy URL");
+  }
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    throw new Error("INVALID_REQUEST: customProxyUrl must be an HTTP(S) proxy URL");
+  }
+  if (
+    (u.protocol !== "http:" && u.protocol !== "https:") ||
+    !u.hostname ||
+    (u.pathname !== "" && u.pathname !== "/") ||
+    u.search !== "" ||
+    u.hash !== ""
+  ) {
+    throw new Error("INVALID_REQUEST: customProxyUrl must be an HTTP(S) proxy URL");
+  }
+  return trimmed;
+}
+
+function sanitizeProxyUrlForExport(raw: string): string {
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return "";
+    }
+    u.username = "";
+    u.password = "";
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
 function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -66,7 +105,7 @@ class MockCoreRuntime {
 
   private sidecar: SidecarState = {
     running: true,
-    version: "0.1.0-preview",
+    version: "0.1.1-preview",
     pid: 28416,
     lastError: null,
   };
@@ -349,7 +388,7 @@ class MockCoreRuntime {
       level: "info",
       category: "system",
       message: "headfacility-core started (preview mock runtime)",
-      meta: { version: "0.1.0-preview", pid: 28416 },
+      meta: { version: "0.1.1-preview", pid: 28416 },
     },
     {
       id: 95,
@@ -655,15 +694,17 @@ class MockCoreRuntime {
     }
     if (method === "POST" && p === "/profiles") {
       const req = body as ProfileUpsertRequest;
+      const proxyMode = req.proxyMode === "custom" ? "custom" : "direct";
+      const customProxyUrl = validateProxyUrl(proxyMode, req.customProxyUrl);
       const item: Profile = {
         id: makeId("prof"),
         name: req.name,
         controlUrl: req.controlUrl,
         hostname: req.hostname,
         nodeMode: "single",
-        proxyMode: req.proxyMode,
-        customProxyUrl: req.customProxyUrl ?? "",
-        autoConnect: req.autoConnect,
+        proxyMode,
+        customProxyUrl,
+        autoConnect: Boolean(req.autoConnect),
         hasState: false,
         createdAt: nowIso(),
         updatedAt: nowIso(),
@@ -679,14 +720,16 @@ class MockCoreRuntime {
       const req = body as ProfileUpsertRequest;
       const idx = this.profiles.findIndex((x) => x.id === id);
       if (idx === -1) throw new Error("NOT_FOUND: Profile not found");
+      const proxyMode = req.proxyMode === "custom" ? "custom" : "direct";
+      const customProxyUrl = validateProxyUrl(proxyMode, req.customProxyUrl);
       this.profiles[idx] = {
         ...this.profiles[idx],
         name: req.name,
         controlUrl: req.controlUrl,
         hostname: req.hostname,
-        proxyMode: req.proxyMode,
-        customProxyUrl: req.customProxyUrl ?? "",
-        autoConnect: req.autoConnect,
+        proxyMode,
+        customProxyUrl,
+        autoConnect: Boolean(req.autoConnect),
         updatedAt: nowIso(),
       };
       return structuredClone(this.profiles[idx]) as T;
@@ -1095,7 +1138,18 @@ class MockCoreRuntime {
         schemaVersion: 1,
         exportedAt: nowIso(),
         settings: { ...this.settings },
-        profiles: this.profiles.map(({ hasState: _h, ...rest }) => rest),
+        profiles: this.profiles.map((prof) => ({
+          id: prof.id,
+          name: prof.name,
+          controlUrl: prof.controlUrl,
+          hostname: prof.hostname,
+          nodeMode: prof.nodeMode,
+          proxyMode: prof.proxyMode,
+          customProxyUrl: sanitizeProxyUrlForExport(prof.customProxyUrl),
+          autoConnect: prof.autoConnect,
+          createdAt: prof.createdAt,
+          updatedAt: prof.updatedAt,
+        })),
         inbounds: structuredClone(this.inbounds),
         outboundProxyByProfile: structuredClone(this.outboundProxyByProfile),
         outboundForwards: structuredClone(this.outboundForwards),
@@ -1107,14 +1161,33 @@ class MockCoreRuntime {
       if (!bundle || bundle.schemaVersion !== 1) {
         throw new Error("INVALID_BUNDLE: Unsupported config schemaVersion");
       }
-      this.settings = { ...this.settings, ...bundle.settings };
-      this.profiles = bundle.profiles.map((pItem) => ({
-        ...pItem,
-        hasState: this.profiles.find((old) => old.id === pItem.id)?.hasState ?? false,
-      }));
-      this.inbounds = structuredClone(bundle.inbounds ?? []);
-      this.outboundProxyByProfile = structuredClone(bundle.outboundProxyByProfile ?? {});
-      this.outboundForwards = structuredClone(bundle.outboundForwards ?? []);
+      const nextSettings = { ...this.settings, ...bundle.settings };
+      const nextProfiles: Profile[] = (bundle.profiles ?? []).map((pItem) => {
+        const proxyMode: Profile["proxyMode"] = pItem.proxyMode === "custom" ? "custom" : "direct";
+        const customProxyUrl = validateProxyUrl(proxyMode, pItem.customProxyUrl);
+        const existing = this.profiles.find((old) => old.id === pItem.id);
+        return {
+          id: pItem.id,
+          name: pItem.name,
+          controlUrl: pItem.controlUrl ?? "",
+          hostname: pItem.hostname,
+          nodeMode: "single" as const,
+          proxyMode,
+          customProxyUrl,
+          autoConnect: Boolean(pItem.autoConnect),
+          hasState: existing?.hasState ?? false,
+          createdAt: pItem.createdAt || nowIso(),
+          updatedAt: pItem.updatedAt || nowIso(),
+        };
+      });
+      const nextInbounds = structuredClone(bundle.inbounds ?? []);
+      const nextOutboundProxyByProfile = structuredClone(bundle.outboundProxyByProfile ?? {});
+      const nextOutboundForwards = structuredClone(bundle.outboundForwards ?? []);
+      this.settings = nextSettings;
+      this.profiles = nextProfiles;
+      this.inbounds = nextInbounds;
+      this.outboundProxyByProfile = nextOutboundProxyByProfile;
+      this.outboundForwards = nextOutboundForwards;
       const res: ConfigImportResult = {
         ok: true,
         importedProfiles: this.profiles.length,

@@ -37,7 +37,7 @@ export const WindowStatusBar: React.FC = () => {
   const controlHost = extractControlHost(activeProfile?.controlUrl);
   const isSidecarDown = !loading && !sidecar.running;
   const isSidecarBooting = loading && !sidecar.running;
-  const isNeedsLogin = sidecar.running && status.state === "needs_login";
+  const isNeedsLogin = sidecar.running && status.state === "needs_login" && Boolean(status.loginUrl);
 
   const handleOpenLogin = async () => {
     if (!status.loginUrl) return;

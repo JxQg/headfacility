@@ -148,8 +148,8 @@ export const TopBanner: React.FC = () => {
         </div>
       </div>
 
-      {/* Prominent Interactive Browser Login Banner when state === "needs_login" */}
-      {status.state === "needs_login" && (
+      {/* Prominent Interactive Browser Login Banner only when a usable loginUrl is ready */}
+      {status.state === "needs_login" && Boolean(status.loginUrl) && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-5 py-2.5 dark:border-amber-500/30 dark:bg-amber-500/10">
           <div className="flex min-w-0 items-center gap-2.5">
             <KeyRound className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -157,8 +157,11 @@ export const TopBanner: React.FC = () => {
               <div className="text-[12px] font-semibold text-amber-900 dark:text-amber-200">
                 {t("topbar.loginRequiredTitle")}
               </div>
-              <div className="truncate text-[11px] text-amber-800/90 dark:text-amber-300/80">
-                {status.loginUrl || t("topbar.loginRequiredDesc")}
+              <div
+                className="truncate text-[11px] text-amber-800/90 dark:text-amber-300/80"
+                title={status.loginUrl}
+              >
+                {status.loginUrl}
               </div>
             </div>
           </div>
@@ -166,17 +169,15 @@ export const TopBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleOpenLogin()}
-              disabled={!status.loginUrl}
-              className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-amber-700 disabled:opacity-50 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               {t("topbar.openBrowserLogin")}
             </button>
             <button
               type="button"
-              onClick={() => status.loginUrl && void copyWithToast(status.loginUrl)}
-              disabled={!status.loginUrl}
-              className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-[12px] font-medium text-amber-900 hover:bg-amber-100/60 disabled:opacity-50 dark:border-amber-500/40 dark:bg-[#111827] dark:text-amber-200 dark:hover:bg-amber-500/15"
+              onClick={() => void copyWithToast(status.loginUrl)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-[12px] font-medium text-amber-900 hover:bg-amber-100/60 dark:border-amber-500/40 dark:bg-[#111827] dark:text-amber-200 dark:hover:bg-amber-500/15"
             >
               <Copy className="h-3.5 w-3.5" />
               {t("topbar.copyLoginUrl")}
@@ -185,12 +186,21 @@ export const TopBanner: React.FC = () => {
         </div>
       )}
 
-      {/* Error strip when node reports error */}
-      {status.state === "error" && status.lastError && (
-        <div className="flex items-center gap-2 border-t border-red-200 bg-red-50 px-5 py-2 text-[12px] text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span className="font-medium">{t("topbar.nodeErrorPrefix")}:</span>
-          <span className="font-mono-num truncate">{status.lastError}</span>
+      {/* Error / retry diagnostic strip whenever node reports lastError */}
+      {status.lastError && (status.state === "error" || status.state === "starting" || status.state === "needs_login") && (
+        <div
+          className={`flex items-start gap-2 border-t px-5 py-2 text-[12px] ${
+            status.state === "error"
+              ? "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+              : "border-amber-200 bg-amber-50/80 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+          }`}
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="shrink-0 font-medium">
+            {status.state === "error" ? t("topbar.nodeErrorPrefix") : t("topbar.nodeWarningPrefix")}:</span>
+          <span className="font-mono-num min-w-0 break-all" title={status.lastError}>
+            {status.lastError}
+          </span>
         </div>
       )}
     </header>

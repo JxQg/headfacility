@@ -35,6 +35,20 @@ interface ProfileFormState {
   autoConnect: boolean;
 }
 
+function formatProxyUrlForDisplay(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return "";
+    }
+    u.username = "";
+    u.password = "";
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
 const EMPTY_FORM: ProfileFormState = {
   id: null,
   name: "",
@@ -194,8 +208,11 @@ export const ProfilesPage: React.FC = () => {
         {profiles.map((prof) => {
           const isActive = status.activeProfileId === prof.id;
           const isRunning = isActive && status.state === "running";
-          const needsLogin = isActive && status.state === "needs_login";
-          const isBusy = isActive && (status.state === "starting" || status.state === "stopping");
+          const needsLogin = isActive && status.state === "needs_login" && Boolean(status.loginUrl);
+          const isStarting = isActive && status.state === "starting";
+          const isError = isActive && status.state === "error";
+          const isStopping = isActive && status.state === "stopping";
+          const canDisconnect = isRunning || needsLogin || isStarting;
 
           return (
             <div
@@ -214,12 +231,19 @@ export const ProfilesPage: React.FC = () => {
                         {prof.name}
                       </h2>
                       {isActive && (
-                        <Badge tone={isRunning ? "emerald" : needsLogin ? "amber" : "blue"} dot>
-                          {isRunning
-                            ? t("state.running")
-                            : needsLogin
-                              ? t("state.needs_login")
-                              : t("profiles.activeTag")}
+                        <Badge
+                          tone={
+                            isRunning
+                              ? "emerald"
+                              : needsLogin || isStarting || isStopping
+                                ? "amber"
+                                : isError
+                                  ? "red"
+                                  : "blue"
+                          }
+                          dot
+                        >
+                          {t(`state.${status.state}`)}
                         </Badge>
                       )}
                     </div>
@@ -261,19 +285,19 @@ export const ProfilesPage: React.FC = () => {
                   {prof.autoConnect && <Badge tone="slate">{t("profiles.autoConnectOn")}</Badge>}
                 </div>
 
-                {prof.proxyMode === "custom" && prof.customProxyUrl && (
+                {prof.proxyMode === "custom" && formatProxyUrlForDisplay(prof.customProxyUrl) && (
                   <div className="font-mono-num mt-2 truncate text-[11px] text-[#475569] dark:text-[#94A3B8]">
-                    Proxy: {prof.customProxyUrl}
+                    Proxy: {formatProxyUrlForDisplay(prof.customProxyUrl)}
                   </div>
                 )}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {isRunning || needsLogin ? (
+                  {canDisconnect ? (
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isStopping}
                       onClick={() => void disconnectProfile(prof.id)}
                       className={secondaryBtnClass}
                     >
@@ -283,7 +307,7 @@ export const ProfilesPage: React.FC = () => {
                   ) : (
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isStopping}
                       onClick={() => void connectProfile(prof.id)}
                       className={primaryBtnClass}
                     >
@@ -294,7 +318,7 @@ export const ProfilesPage: React.FC = () => {
 
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isStopping}
                     onClick={() => {
                       setAuthKeyValue("");
                       setAuthKeyTarget(prof);

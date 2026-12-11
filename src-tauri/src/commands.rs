@@ -215,12 +215,16 @@ mod tests {
     fn allows_only_http_and_https_links() {
         assert!(external_http_url("https://example.net/login?key=123").is_ok());
         assert!(external_http_url("http://127.0.0.1:1234/login").is_ok());
+        assert!(external_http_url("https://[2001:db8::1]/register/hskey-authreq-123").is_ok());
         for url in [
             "file:///C:/path",
             "javascript:alert(1)",
             "https://",
             " https://example.org",
             "https://exa\nmple.org",
+            "https://999.999.999.999/register/1",
+            "https://example.0x1/register",
+            "https://[not-ipv6]/register/1",
         ] {
             assert!(external_http_url(url).is_err(), "accepted {url:?}");
         }

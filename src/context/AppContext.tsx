@@ -141,7 +141,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [loading, setLoading] = useState(true);
   const [sidecar, setSidecar] = useState<SidecarState>({
     running: false,
-    version: "0.1.0",
+    version: "0.1.1",
     pid: null,
     lastError: null,
   });
@@ -298,10 +298,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }).catch(() => undefined);
       });
       const u2 = await onCoreLoginUrl((ev) => {
+        if (!ev.url) return;
         setStatus((prev) => ({
           ...prev,
           activeProfileId: ev.profileId,
           state: "needs_login",
+          lastError: "",
           loginUrl: ev.url,
         }));
       });
@@ -341,6 +343,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const un of unlisteners) un();
     };
   }, [refreshAll]);
+
+  // Refresh profile metadata (e.g. hasState) when active profile enters auth/running states
+  useEffect(() => {
+    if (loading || !status.activeProfileId) return;
+    if (status.state === "running" || status.state === "needs_login") {
+      void refreshProfiles().catch(() => undefined);
+    }
+  }, [loading, status.activeProfileId, status.state, refreshProfiles]);
 
   // Reload profile-scoped rules when switching selectedProfileId
   useEffect(() => {

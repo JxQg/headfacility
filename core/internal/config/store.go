@@ -205,6 +205,14 @@ func validHost(host string) bool {
 }
 func portOK(n int) bool { return n >= 1 && n <= 65535 }
 
+func optionalPortOK(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	n, err := strconv.Atoi(raw)
+	return err == nil && portOK(n)
+}
+
 func endpoint(s string, loopback bool) bool {
 	h, p, err := net.SplitHostPort(s)
 	if err != nil {
@@ -284,7 +292,7 @@ func Validate(d *model.ConfigExportBundle) error {
 		}
 		if p.ControlURL != "" {
 			u, err := url.Parse(p.ControlURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || !optionalPortOK(u.Port()) || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 				return invalid("Invalid controlUrl")
 			}
 		}
@@ -292,7 +300,7 @@ func Validate(d *model.ConfigExportBundle) error {
 			p.CustomProxyURL = ""
 		} else {
 			u, err := url.Parse(p.CustomProxyURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !validHost(u.Hostname()) || !optionalPortOK(u.Port()) || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 				return invalid("customProxyUrl must be an HTTP(S) proxy URL")
 			}
 		}

@@ -128,7 +128,7 @@ export const WindowTitleBar: React.FC = () => {
 
   const profileName = activeProfile?.name || t("topbar.noProfile");
   const nodeHost = status.hostname || activeProfile?.hostname || "";
-  const versionText = sidecar.version ? `v${sidecar.version.replace(/^v/, "")}` : "v0.1.0";
+  const versionText = sidecar.version ? `v${sidecar.version.replace(/^v/, "")}` : "v0.1.1";
 
   return (
     <div

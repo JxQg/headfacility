@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/JxQg/headfacility/core/internal/model"
 )
 
 func TestServeProcess(t *testing.T) {
@@ -51,7 +53,7 @@ func TestServeProcess(t *testing.T) {
 			if err := json.Unmarshal(line, &h); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := hex.DecodeString(h.Token); err != nil || len(h.Token) != 64 || h.PID != cmd.Process.Pid || h.Port <= 0 || h.Version != "0.1.0" {
+			if _, err := hex.DecodeString(h.Token); err != nil || len(h.Token) != 64 || h.PID != cmd.Process.Pid || h.Port <= 0 || h.Version != model.Version {
 				t.Fatal("invalid sidecar handshake")
 			}
 			client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
