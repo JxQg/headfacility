@@ -104,3 +104,55 @@ func TestFailedRenameKeepsSnapshot(t *testing.T) {
 		t.Fatal("published an unpersisted update")
 	}
 }
+
+func TestInboundProtocolsAndPortRanges(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Profiles = append(d.Profiles, model.StoredProfile{ID: "p1", Name: "p", Hostname: "host", NodeMode: "single", ProxyMode: "direct"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy single protocol/port remains valid.
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Inbounds = append(d.Inbounds, model.InboundRule{ID: "legacy", ProfileID: "p1", Name: "legacy", Enabled: true, Protocol: "tcp", ListenPort: 8080, TargetHost: "127.0.0.1", TargetPort: 8080})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := s.Snapshot().Inbounds[0]
+	if len(legacy.Protocols) != 1 || legacy.Protocols[0] != "tcp" || legacy.ListenPortEnd != 8080 || legacy.TargetPortEnd != 8080 || legacy.TargetPortSync == nil || !*legacy.TargetPortSync {
+		t.Fatalf("legacy normalize: %+v", legacy)
+	}
+	// Multi protocol + range with synced targets.
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Inbounds = append(d.Inbounds, model.InboundRule{ID: "multi", ProfileID: "p1", Name: "multi", Enabled: true, Protocols: []string{"tcp", "http", "udp"}, ListenPort: 9000, ListenPortEnd: 9002, TargetHost: "127.0.0.1", TargetPort: 19000})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	multi := s.Snapshot().Inbounds[1]
+	if multi.Protocol != "http" || multi.TargetPortEnd != 19002 || multi.HTTPOptions == nil || multi.UDPOptions == nil {
+		t.Fatalf("multi normalize: %+v", multi)
+	}
+	// Overlapping TCP/HTTP transport ranges conflict.
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Inbounds = append(d.Inbounds, model.InboundRule{ID: "overlap", ProfileID: "p1", Name: "overlap", Enabled: true, Protocol: "http", ListenPort: 9001, TargetHost: "127.0.0.1", TargetPort: 80})
+		return nil
+	}); err == nil {
+		t.Fatal("expected port conflict")
+	} else if apiErr, ok := err.(*model.APIError); !ok || apiErr.Code != "PORT_CONFLICT" {
+		t.Fatalf("expected PORT_CONFLICT, got %v", err)
+	}
+	// UDP may share the numeric port with TCP/HTTP.
+	if err := s.Update(func(d *model.ConfigExportBundle) error {
+		d.Inbounds = append(d.Inbounds, model.InboundRule{ID: "udp-same", ProfileID: "p1", Name: "udp-same", Enabled: true, Protocol: "udp", ListenPort: 8080, TargetHost: "127.0.0.1", TargetPort: 53})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

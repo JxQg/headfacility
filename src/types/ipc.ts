@@ -62,9 +62,17 @@ export interface InboundRule {
   name: string;
   enabled: boolean;
   protocol: InboundProtocol;
+  /** Selected protocols. Legacy configs may omit this and only set `protocol`. */
+  protocols?: InboundProtocol[];
   listenPort: number;
+  /** Inclusive end of listen range; omitted or equal to listenPort means single port. */
+  listenPortEnd?: number;
   targetHost: string;
   targetPort: number;
+  /** Inclusive end of target range when sync is disabled or for explicit overrides. */
+  targetPortEnd?: number;
+  /** Default true: target ports follow listen-range offsets. */
+  targetPortSync?: boolean;
   httpOptions?: HttpRuleOptions;
   udpOptions?: UdpRuleOptions;
   note: string;

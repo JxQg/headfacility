@@ -116,15 +116,26 @@ export interface InboundRule {
   name: string;
   enabled: boolean;
   protocol: InboundProtocol;
+  protocols?: InboundProtocol[];   // multi-select; omit on legacy configs and fall back to `protocol`
   listenPort: number;            // 1..65535 on Tailnet node
+  listenPortEnd?: number;        // inclusive end; omit/equal means single port
   targetHost: string;            // e.g. "127.0.0.1" or LAN IP
   targetPort: number;            // 1..65535
+  targetPortEnd?: number;        // inclusive end when manually overriding target range
+  targetPortSync?: boolean;      // default true: target ports follow listen offsets
   httpOptions?: HttpRuleOptions;
   udpOptions?: UdpRuleOptions;
   note: string;
   createdAt: string;
   updatedAt: string;
 }
+
+Inbound compatibility notes:
+- Readers must accept legacy payloads that only set `protocol` + single `listenPort`/`targetPort`.
+- Writers should persist both `protocol` (primary) and `protocols` (full selection).
+- When `tcp` and `http` are both selected on the same listen port/range, core sniffs the first bytes of each TCP connection: standard HTTP method prefixes use HTTP reverse-proxy semantics (`httpOptions`); all other streams use transparent TCP forwarding. UDP listens independently and does not share the TCP transport conflict space.
+- Default `targetPortSync=true` maps listen `start+i` to target `start+i`. Setting `targetPortSync=false` allows a manual target range (including a fixed single target when `targetPortEnd === targetPort`).
+- Enabled-rule conflicts are range overlaps within the same profile and transport space (TCP/HTTP share one space; UDP is separate).
 
 export interface InboundRuleStatus {
   ruleId: string;

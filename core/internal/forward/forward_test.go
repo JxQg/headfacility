@@ -2,12 +2,14 @@ package forward
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,5 +185,144 @@ func TestUDPForwardAndIdleCleanup(t *testing.T) {
 	testutil.Eventually(t, func() bool { return len(reg.List()) == 0 })
 	if res := Probe(context.Background(), r, dial); !res.Reachable {
 		t.Fatalf("udp probe: %+v", res)
+	}
+}
+
+type multiListeners struct {
+	tcp map[int]net.Listener
+	udp map[int]net.PacketConn
+}
+
+func (l multiListeners) Listen(network, address string) (net.Listener, error) {
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return nil, err
+	}
+	ln, ok := l.tcp[port]
+	if !ok {
+		return nil, fmt.Errorf("missing tcp listener for %d", port)
+	}
+	return ln, nil
+}
+
+func (l multiListeners) ListenUDP(port int) ([]net.PacketConn, error) {
+	pc, ok := l.udp[port]
+	if !ok {
+		return nil, fmt.Errorf("missing udp listener for %d", port)
+	}
+	return []net.PacketConn{pc}, nil
+}
+
+func TestTCPHTTPSniffDispatch(t *testing.T) {
+	observed := make(chan string, 2)
+	up := testutil.TCP(t)
+	go func() {
+		for {
+			c, err := up.AcceptTCP()
+			if err != nil {
+				return
+			}
+			go func(c *net.TCPConn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				peek, _ := br.Peek(5)
+				if bytes.HasPrefix(bytes.ToUpper(peek), []byte("GET ")) || bytes.HasPrefix(bytes.ToUpper(peek), []byte("POST")) {
+					req, err := http.ReadRequest(br)
+					if err != nil {
+						return
+					}
+					observed <- "http:" + req.URL.Path
+					fmt.Fprint(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+					return
+				}
+				buf := make([]byte, 16)
+				n, _ := br.Read(buf)
+				observed <- "tcp:" + string(buf[:n])
+				_, _ = c.Write(buf[:n])
+			}(c)
+		}
+	}()
+	edge := testutil.TCP(t)
+	stats := &telemetry.Counter{}
+	r := model.InboundRule{
+		ID: "sniff", Protocol: "http", Protocols: []string{"tcp", "http"},
+		ListenPort: edge.Addr().(*net.TCPAddr).Port,
+		TargetHost: "127.0.0.1", TargetPort: up.Addr().(*net.TCPAddr).Port,
+		HTTPOptions: &model.HTTPOptions{TargetScheme: "http", PassForwardedHeaders: true, EnableAccessLog: true},
+	}
+	f, err := Start(listeners{tcp: edge}, r, (&net.Dialer{}).DialContext, stats, &telemetry.Connections{}, telemetry.NewLogs(20, &telemetry.Hub{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c := testutil.Dial(t, "tcp", edge.Addr().String())
+	if _, err := io.WriteString(c, "raw-tcp"); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 7)
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "raw-tcp" {
+		t.Fatalf("tcp path %q %v", b, err)
+	}
+	c.Close()
+	res, err := http.Get("http://" + edge.Addr().String() + "/hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || string(body) != "ok" {
+		t.Fatalf("http path %d %q", res.StatusCode, body)
+	}
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case v := <-observed:
+			got[v] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout waiting upstream observation")
+		}
+	}
+	if !got["tcp:raw-tcp"] || !got["http:/hello"] {
+		t.Fatalf("unexpected observations: %#v", got)
+	}
+}
+
+func TestPortRangeOffsetMapping(t *testing.T) {
+	up := testutil.EchoTCP(t)
+	edgeA := testutil.TCP(t)
+	portA := edgeA.Addr().(*net.TCPAddr).Port
+	edgeB, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: portA + 1})
+	if err != nil {
+		t.Skip("could not bind contiguous ports")
+	}
+	t.Cleanup(func() { edgeB.Close() })
+	portB := edgeB.Addr().(*net.TCPAddr).Port
+	sync := false
+	r := model.InboundRule{
+		ID: "range", Protocol: "tcp", Protocols: []string{"tcp"},
+		ListenPort: portA, ListenPortEnd: portB,
+		TargetHost: "127.0.0.1", TargetPort: up.Addr().(*net.TCPAddr).Port, TargetPortEnd: up.Addr().(*net.TCPAddr).Port,
+		TargetPortSync: &sync,
+	}
+	f, err := Start(multiListeners{tcp: map[int]net.Listener{portA: edgeA, portB: edgeB}}, r, (&net.Dialer{}).DialContext, &telemetry.Counter{}, &telemetry.Connections{}, telemetry.NewLogs(20, &telemetry.Hub{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i, edge := range []net.Listener{edgeA, edgeB} {
+		c := testutil.Dial(t, "tcp", edge.Addr().String())
+		payload := fmt.Sprintf("p%d", i)
+		if _, err := io.WriteString(c, payload); err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, len(payload))
+		if _, err := io.ReadFull(c, b); err != nil || string(b) != payload {
+			t.Fatalf("range %d: %q %v", i, b, err)
+		}
+		c.Close()
 	}
 }

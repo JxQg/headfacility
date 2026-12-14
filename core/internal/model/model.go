@@ -53,19 +53,116 @@ type UDPOptions struct {
 }
 
 type InboundRule struct {
-	ID          string       `json:"id"`
-	ProfileID   string       `json:"profileId"`
-	Name        string       `json:"name"`
-	Enabled     bool         `json:"enabled"`
-	Protocol    string       `json:"protocol"`
-	ListenPort  int          `json:"listenPort"`
-	TargetHost  string       `json:"targetHost"`
-	TargetPort  int          `json:"targetPort"`
-	HTTPOptions *HTTPOptions `json:"httpOptions,omitempty"`
-	UDPOptions  *UDPOptions  `json:"udpOptions,omitempty"`
-	Note        string       `json:"note"`
-	CreatedAt   string       `json:"createdAt"`
-	UpdatedAt   string       `json:"updatedAt"`
+	ID             string       `json:"id"`
+	ProfileID      string       `json:"profileId"`
+	Name           string       `json:"name"`
+	Enabled        bool         `json:"enabled"`
+	Protocol       string       `json:"protocol"`
+	Protocols      []string     `json:"protocols,omitempty"`
+	ListenPort     int          `json:"listenPort"`
+	ListenPortEnd  int          `json:"listenPortEnd,omitempty"`
+	TargetHost     string       `json:"targetHost"`
+	TargetPort     int          `json:"targetPort"`
+	TargetPortEnd  int          `json:"targetPortEnd,omitempty"`
+	TargetPortSync *bool        `json:"targetPortSync,omitempty"`
+	HTTPOptions    *HTTPOptions `json:"httpOptions,omitempty"`
+	UDPOptions     *UDPOptions  `json:"udpOptions,omitempty"`
+	Note           string       `json:"note"`
+	CreatedAt      string       `json:"createdAt"`
+	UpdatedAt      string       `json:"updatedAt"`
+}
+
+// EffectiveProtocols returns the selected inbound protocols for a rule.
+// Legacy single-protocol configs remain valid and expand into a one-element list.
+func (r InboundRule) EffectiveProtocols() []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, 3)
+	add := func(v string) {
+		switch v {
+		case "tcp", "http", "udp":
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	for _, v := range r.Protocols {
+		add(v)
+	}
+	if len(out) == 0 {
+		add(r.Protocol)
+	}
+	return out
+}
+
+func (r InboundRule) HasProtocol(proto string) bool {
+	for _, v := range r.EffectiveProtocols() {
+		if v == proto {
+			return true
+		}
+	}
+	return false
+}
+
+func (r InboundRule) UsesUDP() bool  { return r.HasProtocol("udp") }
+func (r InboundRule) UsesTCP() bool  { return r.HasProtocol("tcp") || r.HasProtocol("http") }
+func (r InboundRule) UsesHTTP() bool { return r.HasProtocol("http") }
+
+func (r InboundRule) PrimaryProtocol() string {
+	ps := r.EffectiveProtocols()
+	switch {
+	case len(ps) == 0:
+		return ""
+	case len(ps) == 1:
+		return ps[0]
+	case r.HasProtocol("http") && r.HasProtocol("tcp"):
+		return "http"
+	case r.HasProtocol("http"):
+		return "http"
+	case r.HasProtocol("tcp"):
+		return "tcp"
+	default:
+		return ps[0]
+	}
+}
+
+func (r InboundRule) ListenEnd() int {
+	if r.ListenPortEnd > 0 {
+		return r.ListenPortEnd
+	}
+	return r.ListenPort
+}
+
+func (r InboundRule) TargetEnd() int {
+	if r.TargetPortEnd > 0 {
+		return r.TargetPortEnd
+	}
+	return r.TargetPort
+}
+
+func (r InboundRule) TargetSyncEnabled() bool {
+	if r.TargetPortSync == nil {
+		return true
+	}
+	return *r.TargetPortSync
+}
+
+func (r InboundRule) TargetPortForListen(listenPort int) int {
+	if !r.TargetSyncEnabled() {
+		if r.TargetPortEnd > 0 && r.TargetPortEnd != r.TargetPort {
+			span := r.TargetPortEnd - r.TargetPort
+			off := listenPort - r.ListenPort
+			if off < 0 {
+				off = 0
+			}
+			if off > span {
+				off = span
+			}
+			return r.TargetPort + off
+		}
+		return r.TargetPort
+	}
+	return r.TargetPort + (listenPort - r.ListenPort)
 }
 
 type ForwardStatus struct {

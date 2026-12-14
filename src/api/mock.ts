@@ -32,6 +32,7 @@ import type {
   SidecarState,
   SyncTrayStatePayload,
 } from "@/types/ipc";
+import { effectiveProtocols, formatPortRange, listenEnd, rangesOverlap, usesTCP, usesUDP } from "@/utils/inbound";
 
 type EventMap = {
   "core://status": NodeStatusSnapshot;
@@ -675,6 +676,18 @@ class MockCoreRuntime {
     // No-op in browser preview
   }
 
+  private inboundConflict(candidate: InboundRule, ignoreId?: string) {
+    const protocols = effectiveProtocols(candidate);
+    const end = listenEnd(candidate);
+    return this.inbounds.find((r) => {
+      if (r.id === ignoreId || r.profileId !== candidate.profileId) return false;
+      const other = effectiveProtocols(r);
+      const shareTcp = usesTCP(protocols) && usesTCP(other);
+      const shareUdp = usesUDP(protocols) && usesUDP(other);
+      if (!shareTcp && !shareUdp) return false;
+      return rangesOverlap(candidate.listenPort, end, r.listenPort, listenEnd(r));
+    });
+  }
   async request<T>({ method, path, body }: CoreRequestPayload): Promise<T> {
     const url = new URL(path.startsWith("http") ? path : `http://local${path}`);
     const p = url.pathname.replace(/^\/api\/v1/, "");
@@ -800,18 +813,16 @@ class MockCoreRuntime {
     }
     if (method === "POST" && p === "/inbounds") {
       const req = body as InboundRuleCreateRequest;
-      const dup = this.inbounds.find(
-        (r) => r.profileId === req.profileId && r.protocol === req.protocol && r.listenPort === req.listenPort,
-      );
-      if (dup) {
-        throw new Error(`PORT_CONFLICT: ${req.protocol.toUpperCase()} port ${req.listenPort} is already in use by rule '${dup.name}'`);
-      }
       const created: InboundRule = {
         ...req,
         id: makeId("in"),
         createdAt: nowIso(),
         updatedAt: nowIso(),
       };
+      const dup = this.inboundConflict(created);
+      if (dup) {
+        throw new Error(`PORT_CONFLICT: port ${formatPortRange(created.listenPort, listenEnd(created))} is already in use by rule '${dup.name}'`);
+      }
       this.inbounds.push(created);
       this.inboundStatuses[created.id] = {
         ruleId: created.id,
@@ -842,15 +853,9 @@ class MockCoreRuntime {
       const idx = this.inbounds.findIndex((r) => r.id === id);
       if (idx === -1) throw new Error("NOT_FOUND: Inbound rule not found");
       const merged: InboundRule = { ...this.inbounds[idx], ...patch, updatedAt: nowIso() };
-      const dup = this.inbounds.find(
-        (r) =>
-          r.id !== id &&
-          r.profileId === merged.profileId &&
-          r.protocol === merged.protocol &&
-          r.listenPort === merged.listenPort,
-      );
+      const dup = this.inboundConflict(merged, id);
       if (dup) {
-        throw new Error(`PORT_CONFLICT: ${merged.protocol.toUpperCase()} port ${merged.listenPort} is already in use by rule '${dup.name}'`);
+        throw new Error(`PORT_CONFLICT: port ${formatPortRange(merged.listenPort, listenEnd(merged))} is already in use by rule '${dup.name}'`);
       }
       this.inbounds[idx] = merged;
       this.status = this.buildStatus(this.status.activeProfileId, this.status.state);
