@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   SlideOver,
@@ -14,15 +14,18 @@ import type {
   InboundRuleCreateRequest,
 } from "@/types/ipc";
 import {
+  checkInboundPortBudget,
   effectiveProtocols,
+  findInboundConflict,
   formatPortRange,
+  listenEnd,
+  parsePort,
   parsePortRange,
   primaryProtocol,
-  rangesOverlap,
-  usesTCP,
-  usesUDP,
-  listenEnd,
+  resolveTargetRange,
+  syncedTargetEnd,
   targetEnd,
+  usesUDP,
 } from "@/utils/inbound";
 
 interface Props {
@@ -58,7 +61,8 @@ export const InboundRuleDrawer: React.FC<Props> = ({
   const [protocols, setProtocols] = useState<InboundProtocol[]>(["tcp"]);
   const [listenPorts, setListenPorts] = useState("8080");
   const [targetHost, setTargetHost] = useState("127.0.0.1");
-  const [targetPorts, setTargetPorts] = useState("8080");
+  const [targetStart, setTargetStart] = useState("8080");
+  const [manualEnd, setManualEnd] = useState("");
   const [targetSync, setTargetSync] = useState(true);
   const [note, setNote] = useState("");
   const [enabled, setEnabled] = useState(true);
@@ -76,7 +80,9 @@ export const InboundRuleDrawer: React.FC<Props> = ({
       setProtocols(selected.length ? selected : ["tcp"]);
       setListenPorts(formatPortRange(editing.listenPort, listenEnd(editing)));
       setTargetHost(editing.targetHost);
-      setTargetPorts(formatPortRange(editing.targetPort, targetEnd(editing)));
+      setTargetStart(String(editing.targetPort));
+      const end = targetEnd(editing);
+      setManualEnd(editing.targetPortSync === false && end !== editing.targetPort ? String(end) : "");
       setTargetSync(editing.targetPortSync !== false);
       setNote(editing.note);
       setEnabled(editing.enabled);
@@ -87,7 +93,8 @@ export const InboundRuleDrawer: React.FC<Props> = ({
       setProtocols(["tcp"]);
       setListenPorts("8080");
       setTargetHost("127.0.0.1");
-      setTargetPorts("8080");
+      setTargetStart("8080");
+      setManualEnd("");
       setTargetSync(true);
       setNote("");
       setEnabled(true);
@@ -96,16 +103,10 @@ export const InboundRuleDrawer: React.FC<Props> = ({
     }
   }, [open, editing]);
 
-  const parsedListen = useMemo(() => parsePortRange(listenPorts), [listenPorts]);
-
-  useEffect(() => {
-    if (!targetSync || !parsedListen) return;
-    const current = parsePortRange(targetPorts);
-    const start = current?.start ?? parsedListen.start;
-    const end = start + (parsedListen.end - parsedListen.start);
-    const next = formatPortRange(start, end);
-    if (next !== targetPorts) setTargetPorts(next);
-  }, [targetSync, parsedListen, targetPorts]);
+  const listen = parsePortRange(listenPorts);
+  const targetStartPort = parsePort(targetStart);
+  const syncedEnd = listen && targetStartPort !== null ? syncedTargetEnd(listen, targetStartPort) : null;
+  const syncedOverflow = targetSync && syncedEnd !== null && syncedEnd > 65535;
 
   const toggleProtocol = (proto: InboundProtocol) => {
     setProtocols((prev) => {
@@ -128,24 +129,15 @@ export const InboundRuleDrawer: React.FC<Props> = ({
       setError(t("inbound.errProtocolRequired"));
       return;
     }
-    const listen = parsePortRange(listenPorts);
-    if (!listen) {
+    const manualEndPort = !targetSync && manualEnd.trim() ? parsePort(manualEnd) : undefined;
+    if (!listen || targetStartPort === null || manualEndPort === null) {
       setError(t("inbound.errPortRange"));
       return;
     }
-    let target = parsePortRange(targetPorts);
-    if (!target) {
-      setError(t("inbound.errPortRange"));
+    const target = resolveTargetRange(listen, targetStartPort, manualEndPort, targetSync);
+    if (typeof target === "string") {
+      setError(t(`inbound.${target}`));
       return;
-    }
-    if (targetSync) {
-      const span = listen.end - listen.start;
-      const end = target.start + span;
-      if (end > 65535) {
-        setError(t("inbound.errSyncedTargetOverflow"));
-        return;
-      }
-      target = { start: target.start, end };
     }
     const cleanHost = targetHost.trim();
     if (!cleanHost) {
@@ -153,26 +145,24 @@ export const InboundRuleDrawer: React.FC<Props> = ({
       return;
     }
 
-    const conflict = existingRules.find((r) => {
-      if (r.id === editing?.id || r.profileId !== profileId) return false;
-      const other = effectiveProtocols(r);
-      const shareTcp = usesTCP(protocols) && usesTCP(other);
-      const shareUdp = usesUDP(protocols) && usesUDP(other);
-      if (!shareTcp && !shareUdp) return false;
-      return rangesOverlap(listen.start, listen.end, r.listenPort, listenEnd(r));
-    });
+    const binding = {
+      profileId, enabled, protocols, protocol: primaryProtocol(protocols),
+      listenPort: listen.start, listenPortEnd: listen.end,
+    };
+    const conflict = findInboundConflict(binding, existingRules, editing?.id);
     if (conflict) {
-      const transport =
-        usesTCP(protocols) && usesTCP(effectiveProtocols(conflict))
-          ? "TCP/HTTP"
-          : "UDP";
       setError(
         t("inbound.errPortConflict", {
-          protocol: transport,
-          port: formatPortRange(listen.start, listen.end),
-          rule: conflict.name,
+          protocol: conflict.transport,
+          port: formatPortRange(conflict.start, conflict.end),
+          rule: conflict.rule.name,
         }),
       );
+      return;
+    }
+    const budget = checkInboundPortBudget(binding, existingRules, editing?.id);
+    if (budget) {
+      setError(t("inbound.errPortBudget", budget));
       return;
     }
 
@@ -183,13 +173,8 @@ export const InboundRuleDrawer: React.FC<Props> = ({
     }
 
     const payload: InboundRuleCreateRequest = {
-      profileId,
+      ...binding,
       name: cleanName,
-      enabled,
-      protocol: primaryProtocol(protocols),
-      protocols,
-      listenPort: listen.start,
-      listenPortEnd: listen.end,
       targetHost: cleanHost,
       targetPort: target.start,
       targetPortEnd: target.end,
@@ -223,7 +208,7 @@ export const InboundRuleDrawer: React.FC<Props> = ({
           <button type="button" onClick={onClose} disabled={saving} className={secondaryBtnClass}>
             {t("common.cancel")}
           </button>
-          <button type="submit" form="inbound-rule-form" disabled={saving} className={primaryBtnClass}>
+          <button type="submit" form="inbound-rule-form" disabled={saving || syncedOverflow} className={primaryBtnClass}>
             {t("common.save")}
           </button>
         </>
@@ -261,6 +246,7 @@ export const InboundRuleDrawer: React.FC<Props> = ({
                 <button
                   key={proto}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => toggleProtocol(proto)}
                   className={`font-mono-num rounded-md border px-3 py-1.5 text-[12px] font-semibold uppercase transition-colors ${
                     active
@@ -285,10 +271,9 @@ export const InboundRuleDrawer: React.FC<Props> = ({
             </label>
             <input
               type="text"
-              inputMode="numeric"
               value={listenPorts}
               onChange={(e) => setListenPorts(e.target.value)}
-              placeholder="8080 or 8080-8090"
+              placeholder="8080-8090"
               className={`${inputClass} font-mono-num`}
             />
           </div>
@@ -306,44 +291,52 @@ export const InboundRuleDrawer: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5">
-          <div>
-            <label className="mb-1 block text-[12px] font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-              {t("inbound.fieldTargetPort")}
-            </label>
+        <div className="grid grid-cols-2 gap-2.5">
+          <label>
+            <span className="mb-1 block text-[12px] font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+              {t("inbound.fieldTargetStart")}
+            </span>
             <input
               type="text"
               inputMode="numeric"
-              value={targetPorts}
-              onChange={(e) => setTargetPorts(e.target.value)}
-              disabled={targetSync}
-              placeholder="8080 or 8080-8090"
-              className={`${inputClass} font-mono-num disabled:opacity-60`}
+              value={targetStart}
+              onChange={(e) => setTargetStart(e.target.value)}
+              className={`${inputClass} font-mono-num`}
             />
-          </div>
-          <div className="col-span-2">
-            <label className="mb-1 block text-[12px] font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-              {t("inbound.fieldNote")}
-            </label>
+          </label>
+          <label>
+            <span className="mb-1 block text-[12px] font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+              {t("inbound.fieldTargetEnd")}
+            </span>
             <input
               type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={t("inbound.fieldNotePlaceholder")}
-              className={inputClass}
+              inputMode="numeric"
+              value={targetSync ? (syncedEnd ?? "") : manualEnd}
+              onChange={(e) => setManualEnd(e.target.value)}
+              readOnly={targetSync}
+              aria-invalid={syncedOverflow}
+              className={`${inputClass} font-mono-num read-only:opacity-75`}
             />
-          </div>
+          </label>
         </div>
 
         <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 dark:border-[#1E293B] dark:bg-[#0B1120]">
           <label className="flex items-center justify-between gap-3 text-[12px] text-[#0F172A] dark:text-[#F1F5F9]">
             <span>{t("inbound.fieldTargetSync")}</span>
-            <ToggleSwitch size="sm" checked={targetSync} onChange={setTargetSync} />
+            <ToggleSwitch size="sm" checked={targetSync} onChange={setTargetSync} ariaLabel={t("inbound.fieldTargetSync")} />
           </label>
           <p className="mt-1 text-[11px] text-[#475569] dark:text-[#94A3B8]">
             {targetSync ? t("inbound.targetSyncOnHint") : t("inbound.targetSyncOffHint")}
           </p>
+          {syncedOverflow && <p className="mt-1 text-[11px] text-red-600 dark:text-red-400">{t("inbound.errSyncedTargetOverflow")}</p>}
         </div>
+
+        <label className="block">
+          <span className="mb-1 block text-[12px] font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+            {t("inbound.fieldNote")}
+          </span>
+          <input type="text" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("inbound.fieldNotePlaceholder")} className={inputClass} />
+        </label>
 
         {protocols.includes("http") && (
           <div className="space-y-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 dark:border-[#1E293B] dark:bg-[#0B1120]">

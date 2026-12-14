@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/JxQg/headfacility/core/internal/config"
-	"github.com/JxQg/headfacility/core/internal/forward"
 	"github.com/JxQg/headfacility/core/internal/model"
 	"github.com/JxQg/headfacility/core/internal/outbound"
 	"github.com/JxQg/headfacility/core/internal/telemetry"
@@ -111,7 +110,7 @@ func (e *Engine) reconcileLocked(d model.ConfigExportBundle) {
 		rr.config = r
 		rr.lastError = ""
 		if r.Enabled && rr.instance == nil {
-			inst, err := forward.Start(a.node, r, e.localDial.DialContext, rr.stats, &e.Connections, e.Logs)
+			inst, err := a.inboundBudget.Start(a.node, r, e.localDial.DialContext, rr.stats, &e.Connections, e.Logs)
 			if err != nil {
 				rr.lastError = "Could not bind Tailnet listener"
 				e.Logs.Add("error", "inbound", r.ID, rr.lastError, nil)

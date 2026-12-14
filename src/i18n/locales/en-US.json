@@ -127,7 +127,8 @@
     "fieldProtocol": "Protocols (multi-select)",
     "fieldListenPort": "Tailnet Listen Port / Range",
     "fieldTargetHost": "Local / LAN Target Host",
-    "fieldTargetPort": "Target Port / Range",
+    "fieldTargetStart": "Target Start Port",
+    "fieldTargetEnd": "Target End Port",
     "fieldNote": "Note",
     "fieldNotePlaceholder": "Optional description or usage notes",
     "fieldEnabled": "Enable immediately after saving",
@@ -154,11 +155,13 @@
     "savedToast": "Inbound rule saved",
     "deletedToast": "Inbound rule deleted",
     "fieldTargetSync": "Sync target ports with listen range",
-    "targetSyncOnHint": "Default offset mapping: listen start+i maps to target start+i.",
-    "targetSyncOffHint": "Sync disabled: set a manual target range, or a single port for a fixed target.",
-    "sniffHint": "With TCP+HTTP selected, first-packet sniffing routes HTTP-looking traffic to the reverse proxy and everything else to transparent TCP.",
+    "targetSyncOnHint": "You can edit the target start port. The end port is calculated from the listen range length.",
+    "targetSyncOffHint": "Leave the end blank or equal to the start to forward every listen port to one target port. Otherwise the ranges must have the same length.",
+    "sniffHint": "With TCP and HTTP enabled, the listener waits up to 2 seconds for a first HTTP/1.0 or HTTP/1.1 request line. Other connections use transparent TCP.",
     "errProtocolRequired": "Select at least one protocol",
-    "errSyncedTargetOverflow": "Synced target port range exceeds 65535"
+    "errSyncedTargetOverflow": "The synced target end port exceeds 65535. Change the target start port or shorten the listen range.",
+    "errTargetRangeLength": "Enter a single target port or a target range of the same length as the listen range.",
+    "errPortBudget": "A profile can have at most {{limit}} enabled {{transport}} inbound ports."
   },
   "outbound": {
     "title": "On-Demand Outbound",

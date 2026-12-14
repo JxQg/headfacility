@@ -69,7 +69,7 @@ export interface InboundRule {
   listenPortEnd?: number;
   targetHost: string;
   targetPort: number;
-  /** Inclusive end of target range when sync is disabled or for explicit overrides. */
+  /** Derived when synced; otherwise equal to targetPort or part of an equal-length range. */
   targetPortEnd?: number;
   /** Default true: target ports follow listen-range offsets. */
   targetPortSync?: boolean;

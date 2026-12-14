@@ -32,7 +32,14 @@ import type {
   SidecarState,
   SyncTrayStatePayload,
 } from "@/types/ipc";
-import { effectiveProtocols, formatPortRange, listenEnd, rangesOverlap, usesTCP, usesUDP } from "@/utils/inbound";
+import {
+  checkInboundPortBudget,
+  effectiveProtocols,
+  findInboundConflict,
+  formatPortRange,
+  primaryProtocol,
+  resolveTargetRange,
+} from "../utils/inbound.ts";
 
 type EventMap = {
   "core://status": NodeStatusSnapshot;
@@ -89,6 +96,41 @@ function sanitizeProxyUrlForExport(raw: string): string {
 
 function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeInbound(rule: InboundRule): InboundRule {
+  if (rule.protocols !== undefined && (rule.protocols.length === 0 || rule.protocols.some(
+    (p) => p !== "tcp" && p !== "http" && p !== "udp",
+  ))) {
+    throw new Error("INVALID_REQUEST: Invalid inbound protocol");
+  }
+  const protocols = effectiveProtocols(rule);
+  if (!protocols.length) throw new Error("INVALID_REQUEST: Invalid inbound protocol");
+  const start = rule.listenPort;
+  const end = rule.listenPortEnd || start;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > 65535) {
+    throw new Error("INVALID_REQUEST: Invalid listen port range");
+  }
+  const targetPortSync = rule.targetPortSync !== false;
+  const target = resolveTargetRange({ start, end }, rule.targetPort, rule.targetPortEnd || undefined, targetPortSync);
+  if (typeof target === "string") {
+    const message = {
+      errPortRange: "Invalid target port range",
+      errTargetRangeLength: "Manual target must be a single port or match the listen range length",
+      errSyncedTargetOverflow: "Synced target port range exceeds 65535",
+    }[target];
+    throw new Error(`INVALID_REQUEST: ${message}`);
+  }
+  return {
+    ...rule,
+    protocol: primaryProtocol(protocols),
+    protocols,
+    listenPortEnd: end,
+    targetPortEnd: target.end,
+    targetPortSync,
+    httpOptions: protocols.includes("http") ? rule.httpOptions : undefined,
+    udpOptions: protocols.includes("udp") ? rule.udpOptions : undefined,
+  };
 }
 
 class MockCoreRuntime {
@@ -676,17 +718,16 @@ class MockCoreRuntime {
     // No-op in browser preview
   }
 
-  private inboundConflict(candidate: InboundRule, ignoreId?: string) {
-    const protocols = effectiveProtocols(candidate);
-    const end = listenEnd(candidate);
-    return this.inbounds.find((r) => {
-      if (r.id === ignoreId || r.profileId !== candidate.profileId) return false;
-      const other = effectiveProtocols(r);
-      const shareTcp = usesTCP(protocols) && usesTCP(other);
-      const shareUdp = usesUDP(protocols) && usesUDP(other);
-      if (!shareTcp && !shareUdp) return false;
-      return rangesOverlap(candidate.listenPort, end, r.listenPort, listenEnd(r));
-    });
+  private validateInbound(candidate: InboundRule, rules = this.inbounds) {
+    const conflict = findInboundConflict(candidate, rules, candidate.id);
+    if (conflict) {
+      const ports = formatPortRange(conflict.start, conflict.end);
+      throw new Error(`PORT_CONFLICT: ${conflict.transport} port ${ports} is already in use by rule '${conflict.rule.name}'`);
+    }
+    const budget = checkInboundPortBudget(candidate, rules, candidate.id);
+    if (budget) {
+      throw new Error(`INVALID_REQUEST: At most ${budget.limit} ${budget.transport} inbound ports may be enabled per profile`);
+    }
   }
   async request<T>({ method, path, body }: CoreRequestPayload): Promise<T> {
     const url = new URL(path.startsWith("http") ? path : `http://local${path}`);
@@ -813,16 +854,13 @@ class MockCoreRuntime {
     }
     if (method === "POST" && p === "/inbounds") {
       const req = body as InboundRuleCreateRequest;
-      const created: InboundRule = {
+      const created = normalizeInbound({
         ...req,
         id: makeId("in"),
         createdAt: nowIso(),
         updatedAt: nowIso(),
-      };
-      const dup = this.inboundConflict(created);
-      if (dup) {
-        throw new Error(`PORT_CONFLICT: port ${formatPortRange(created.listenPort, listenEnd(created))} is already in use by rule '${dup.name}'`);
-      }
+      });
+      this.validateInbound(created);
       this.inbounds.push(created);
       this.inboundStatuses[created.id] = {
         ruleId: created.id,
@@ -852,11 +890,13 @@ class MockCoreRuntime {
       const patch = body as InboundRuleUpdateRequest;
       const idx = this.inbounds.findIndex((r) => r.id === id);
       if (idx === -1) throw new Error("NOT_FOUND: Inbound rule not found");
-      const merged: InboundRule = { ...this.inbounds[idx], ...patch, updatedAt: nowIso() };
-      const dup = this.inboundConflict(merged, id);
-      if (dup) {
-        throw new Error(`PORT_CONFLICT: port ${formatPortRange(merged.listenPort, listenEnd(merged))} is already in use by rule '${dup.name}'`);
-      }
+      const previous = this.inbounds[idx];
+      const candidate = { ...previous, ...patch, id, createdAt: previous.createdAt, updatedAt: nowIso() };
+      if ("protocol" in patch && !("protocols" in patch)) candidate.protocols = undefined;
+      if ("listenPort" in patch && !("listenPortEnd" in patch)) candidate.listenPortEnd = undefined;
+      if ("targetPort" in patch && !("targetPortEnd" in patch)) candidate.targetPortEnd = undefined;
+      const merged = normalizeInbound(candidate);
+      this.validateInbound(merged);
       this.inbounds[idx] = merged;
       this.status = this.buildStatus(this.status.activeProfileId, this.status.state);
       this.emit("core://status", structuredClone(this.status));
@@ -876,7 +916,10 @@ class MockCoreRuntime {
       const rule = this.inbounds.find((r) => r.id === id);
       if (!rule) throw new Error("NOT_FOUND: Inbound rule not found");
       if (action === "toggle") {
-        rule.enabled = Boolean((body as { enabled: boolean }).enabled);
+        const enabled = (body as { enabled?: unknown } | null)?.enabled;
+        if (typeof enabled !== "boolean") throw new Error("INVALID_REQUEST: enabled is required");
+        this.validateInbound({ ...rule, enabled });
+        rule.enabled = enabled;
         rule.updatedAt = nowIso();
         if (this.inboundStatuses[id]) {
           this.inboundStatuses[id].listening = this.status.state === "running" && rule.enabled;
@@ -1185,7 +1228,8 @@ class MockCoreRuntime {
           updatedAt: pItem.updatedAt || nowIso(),
         };
       });
-      const nextInbounds = structuredClone(bundle.inbounds ?? []);
+      const nextInbounds = structuredClone(bundle.inbounds ?? []).map(normalizeInbound);
+      for (const rule of nextInbounds) this.validateInbound(rule, nextInbounds);
       const nextOutboundProxyByProfile = structuredClone(bundle.outboundProxyByProfile ?? {});
       const nextOutboundForwards = structuredClone(bundle.outboundForwards ?? []);
       this.settings = nextSettings;

@@ -67,19 +67,20 @@ type inboundRun = runtime[model.InboundRule, *forward.Instance]
 type outboundRun = runtime[model.OutboundForwardRule, *outbound.Instance]
 type proxyRun = runtime[model.OutboundProxyConfig, *outbound.Instance]
 type activeNode struct {
-	id, hostname string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	done         chan struct{}
-	node         Node
-	view         NodeView
-	loginSeq     uint64
-	started      time.Time
-	netcheck     model.NetcheckResult
-	checks       sync.WaitGroup
-	in           map[string]*inboundRun
-	out          map[string]*outboundRun
-	proxy        *proxyRun
+	id, hostname  string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	done          chan struct{}
+	node          Node
+	view          NodeView
+	loginSeq      uint64
+	started       time.Time
+	netcheck      model.NetcheckResult
+	checks        sync.WaitGroup
+	inboundBudget forward.Budget
+	in            map[string]*inboundRun
+	out           map[string]*outboundRun
+	proxy         *proxyRun
 }
 
 func New(ctx context.Context, store *config.Store, factory NodeFactory) *Engine {
@@ -276,7 +277,7 @@ func (e *Engine) refresh(a *activeNode, n Node) {
 	} else if e.state == model.Running && !reflect.DeepEqual(old.IPs, v.IPs) {
 		// UDP sockets bind to concrete node addresses and must follow IP changes.
 		for _, r := range a.in {
-			if r.config.Protocol == "udp" {
+			if r.config.UsesUDP() {
 				stopRuntime(r)
 			}
 		}
@@ -355,9 +356,10 @@ func (e *Engine) Probe(ctx context.Context, r model.InboundRule) model.ProbeResu
 }
 
 func (e *Engine) Reconcile() {
-	d := e.Store.Snapshot()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Take the snapshot after serializing reconciles so concurrent writes cannot restore old listeners.
+	d := e.Store.Snapshot()
 	e.Logs.Resize(d.Settings.LogRetentionLimit)
 	for id := range e.probes {
 		found := false

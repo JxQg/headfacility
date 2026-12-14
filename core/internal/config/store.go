@@ -323,6 +323,7 @@ func Validate(d *model.ConfigExportBundle) error {
 	seen := map[string]bool{}
 	tcpRanges := map[string][]portRange{}
 	udpRanges := map[string][]portRange{}
+	portUsage := map[string]model.InboundPortUsage{}
 	for i := range d.Inbounds {
 		r := &d.Inbounds[i]
 		if !validID(r.ID) || seen[r.ID] || !profiles[r.ProfileID] || strings.TrimSpace(r.Name) == "" || !validHost(r.TargetHost) {
@@ -334,7 +335,7 @@ func Validate(d *model.ConfigExportBundle) error {
 			return invalid("Invalid inbound protocol")
 		}
 		r.Protocols = protocols
-		r.Protocol = primaryProtocol(protocols)
+		r.Protocol = r.PrimaryProtocol()
 		if err := normalizeInboundPorts(r); err != nil {
 			return err
 		}
@@ -378,6 +379,11 @@ func Validate(d *model.ConfigExportBundle) error {
 					return err
 				}
 			}
+			usage := portUsage[r.ProfileID].Add(r.PortUsage())
+			if err := usage.Check(); err != nil {
+				return invalid(err.Error())
+			}
+			portUsage[r.ProfileID] = usage
 		}
 	}
 	binds := map[string]bool{}
@@ -441,43 +447,25 @@ func dates(created, updated *string) error {
 }
 
 func normalizeInboundProtocols(r *model.InboundRule) []string {
+	input := r.Protocols
+	if input == nil {
+		input = []string{r.Protocol}
+	}
 	seen := map[string]bool{}
 	out := make([]string, 0, 3)
-	add := func(v string) {
+	for _, v := range input {
+		v = strings.ToLower(strings.TrimSpace(v))
 		switch v {
 		case "tcp", "http", "udp":
 			if !seen[v] {
 				seen[v] = true
 				out = append(out, v)
 			}
+		default:
+			return nil
 		}
 	}
-	for _, v := range r.Protocols {
-		add(strings.ToLower(strings.TrimSpace(v)))
-	}
-	if len(out) == 0 {
-		add(strings.ToLower(strings.TrimSpace(r.Protocol)))
-	}
 	return out
-}
-
-func primaryProtocol(protocols []string) string {
-	has := map[string]bool{}
-	for _, p := range protocols {
-		has[p] = true
-	}
-	switch {
-	case has["http"] && has["tcp"]:
-		return "http"
-	case has["http"]:
-		return "http"
-	case has["tcp"]:
-		return "tcp"
-	case has["udp"]:
-		return "udp"
-	default:
-		return ""
-	}
 }
 
 func normalizeInboundPorts(r *model.InboundRule) error {
@@ -490,14 +478,12 @@ func normalizeInboundPorts(r *model.InboundRule) error {
 	if !portOK(r.ListenPortEnd) || r.ListenPortEnd < r.ListenPort {
 		return invalid("Invalid listen port range")
 	}
-	sync := true
-	if r.TargetPortSync != nil {
-		sync = *r.TargetPortSync
-	} else {
-		r.TargetPortSync = &sync
+	syncPorts := r.TargetSyncEnabled()
+	if r.TargetPortSync == nil {
+		r.TargetPortSync = &syncPorts
 	}
-	if sync {
-		span := r.ListenPortEnd - r.ListenPort
+	span := r.ListenPortEnd - r.ListenPort
+	if syncPorts {
 		end := r.TargetPort + span
 		if !portOK(end) {
 			return invalid("Synced target port range exceeds 65535")
@@ -509,6 +495,9 @@ func normalizeInboundPorts(r *model.InboundRule) error {
 		}
 		if !portOK(r.TargetPortEnd) || r.TargetPortEnd < r.TargetPort {
 			return invalid("Invalid target port range")
+		}
+		if r.TargetPortEnd != r.TargetPort && r.TargetPortEnd-r.TargetPort != span {
+			return invalid("Manual target must be a single port or match the listen range length")
 		}
 	}
 	return nil

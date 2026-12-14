@@ -156,3 +156,78 @@ func TestInboundProtocolsAndPortRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func inboundBundle(rules ...model.InboundRule) model.ConfigExportBundle {
+	d := defaults()
+	for _, id := range []string{"p1", "p2"} {
+		d.Profiles = append(d.Profiles, model.StoredProfile{ID: id,
+			ProfileUpsertRequest: model.ProfileUpsertRequest{Name: id, Hostname: id}})
+	}
+	d.Inbounds = rules
+	return d
+}
+
+func TestInboundManualMappingValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		sync                 bool
+		start, end, wantLast int
+		wantError            string
+	}{
+		{name: "fixed omitted end", start: 9000, wantLast: 9000},
+		{name: "fixed explicit end", start: 9000, end: 9000, wantLast: 9000},
+		{name: "equal lengths", start: 9000, end: 9002, wantLast: 9002},
+		{name: "shorter", start: 9000, end: 9001, wantError: "match the listen range length"},
+		{name: "longer", start: 9000, end: 9003, wantError: "match the listen range length"},
+		{name: "reversed", start: 9000, end: 8999, wantError: "Invalid target port range"},
+		{name: "sync limit", sync: true, start: 65533, wantLast: 65535},
+		{name: "sync overflow", sync: true, start: 65534, wantError: "exceeds 65535"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := inboundBundle(model.InboundRule{ID: "mapping", ProfileID: "p1", Name: "mapping", Enabled: true,
+				Protocol: "tcp", ListenPort: 8080, ListenPortEnd: 8082, TargetHost: "127.0.0.1",
+				TargetPort: tc.start, TargetPortEnd: tc.end, TargetPortSync: &tc.sync})
+			err := Validate(&d)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected %s, got %v", tc.wantError, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := d.Inbounds[0]
+			if r.TargetPort != tc.start || r.TargetEnd() != tc.wantLast || r.TargetPortForListen(r.ListenEnd()) != tc.wantLast {
+				t.Fatalf("wrong target mapping: %+v", r)
+			}
+		})
+	}
+}
+
+func TestInboundPortBudgetPerProfileAndTransport(t *testing.T) {
+	rule := func(id, profile string, start, width int, selected ...string) model.InboundRule {
+		return model.InboundRule{ID: id, ProfileID: profile, Name: id, Enabled: true, Protocols: selected,
+			ListenPort: start, ListenPortEnd: start + width - 1, TargetHost: "127.0.0.1", TargetPort: 19000}
+	}
+	d := inboundBundle(
+		rule("tcp-http", "p1", 8000, model.MaxInboundTCPPorts, "tcp", "http"),
+		rule("udp", "p1", 8000, model.MaxInboundUDPPorts, "udp"),
+		rule("other-profile", "p2", 8000, model.MaxInboundUDPPorts, "tcp", "udp"),
+		rule("tcp-over", "p1", 9000, 1, "http"),
+		rule("udp-over", "p1", 9000, 1, "udp"),
+	)
+	d.Inbounds[3].Enabled = false
+	d.Inbounds[4].Enabled = false
+	if err := Validate(&d); err != nil {
+		t.Fatalf("limits should be inclusive and separated by profile and transport: %v", err)
+	}
+	for i, transport := range []string{"TCP/HTTP", "UDP"} {
+		r := &d.Inbounds[3+i]
+		r.Enabled = true
+		if err := Validate(&d); err == nil || !strings.Contains(err.Error(), transport) {
+			t.Fatalf("expected %s budget failure, got %v", transport, err)
+		}
+		r.Enabled = false
+	}
+}

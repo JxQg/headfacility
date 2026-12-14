@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,29 +29,45 @@ func (a *API) inbounds(_ http.ResponseWriter, r *http.Request) (any, error) {
 func (a *API) saveInbound(w http.ResponseWriter, r *http.Request) (any, error) {
 	id := r.PathValue("id")
 	create := id == ""
-	v := model.InboundRule{}
-	if !create {
-		d := a.e.Store.Snapshot()
-		i := inboundIndex(d.Inbounds, id)
-		if i < 0 {
-			return nil, config.NotFound("Inbound rule")
-		}
-		v = d.Inbounds[i]
+	toggle := strings.HasSuffix(r.URL.Path, "/toggle")
+	var body json.RawMessage
+	var enabled bool
+	var err error
+	if toggle {
+		enabled, err = decodeRuleToggle(w, r)
+	} else {
+		err = decode(w, r, &body, false)
 	}
-	created := v.CreatedAt
-	if err := decodeRule(w, r, &v, &v.Enabled); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if create {
 		id = strings.ToLower(rand.Text())
-		created = config.Now()
 	}
-	v.ID, v.CreatedAt, v.UpdatedAt = id, created, config.Now()
-	err := a.update(func(d *model.ConfigExportBundle) error {
+	err = a.update(func(d *model.ConfigExportBundle) error {
+		var v model.InboundRule
+		i := -1
+		if !create {
+			i = inboundIndex(d.Inbounds, id)
+			if i < 0 {
+				return config.NotFound("Inbound rule")
+			}
+			v = d.Inbounds[i]
+		}
+		created, now := v.CreatedAt, config.Now()
+		if created == "" {
+			created = now
+		}
+		if toggle {
+			v.Enabled = enabled
+		} else if err := mergeInboundRule(&v, body); err != nil {
+			return err
+		}
+		v.ID, v.CreatedAt, v.UpdatedAt = id, created, now
 		if create {
 			d.Inbounds = append(d.Inbounds, v)
 		} else {
-			d.Inbounds[inboundIndex(d.Inbounds, id)] = v
+			d.Inbounds[i] = v
 		}
 		return nil
 	})
@@ -57,21 +75,66 @@ func (a *API) saveInbound(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, err
 	}
 	d := a.e.Store.Snapshot()
-	return d.Inbounds[inboundIndex(d.Inbounds, id)], nil
+	i := inboundIndex(d.Inbounds, id)
+	if i < 0 {
+		return nil, config.NotFound("Inbound rule")
+	}
+	return d.Inbounds[i], nil
+}
+
+func mergeInboundRule(v *model.InboundRule, body json.RawMessage) error {
+	var fields struct {
+		Protocol      json.RawMessage `json:"protocol"`
+		Protocols     json.RawMessage `json:"protocols"`
+		ListenPort    json.RawMessage `json:"listenPort"`
+		ListenPortEnd json.RawMessage `json:"listenPortEnd"`
+		TargetPort    json.RawMessage `json:"targetPort"`
+		TargetPortEnd json.RawMessage `json:"targetPortEnd"`
+	}
+	if bytes.Equal(body, []byte("null")) || json.Unmarshal(body, &fields) != nil {
+		return invalid("Expected an inbound rule object")
+	}
+	for _, field := range []json.RawMessage{fields.Protocol, fields.Protocols, fields.ListenPort, fields.ListenPortEnd, fields.TargetPort, fields.TargetPortEnd} {
+		if bytes.Equal(field, []byte("null")) {
+			return invalid("Inbound protocol and port fields cannot be null")
+		}
+	}
+	// A legacy scalar write replaces its modern counterpart unless that counterpart was sent too.
+	if fields.Protocol != nil && fields.Protocols == nil {
+		v.Protocols = nil
+	}
+	if fields.ListenPort != nil && fields.ListenPortEnd == nil {
+		v.ListenPortEnd = 0
+	}
+	if fields.TargetPort != nil && fields.TargetPortEnd == nil {
+		v.TargetPortEnd = 0
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return invalid("Invalid inbound rule fields")
+	}
+	return nil
+}
+
+func decodeRuleToggle(w http.ResponseWriter, r *http.Request) (bool, error) {
+	var b struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(w, r, &b, false); err != nil {
+		return false, err
+	}
+	if b.Enabled == nil {
+		return false, invalid("enabled is required")
+	}
+	return *b.Enabled, nil
 }
 
 func decodeRule(w http.ResponseWriter, r *http.Request, v any, enabled *bool) error {
 	if strings.HasSuffix(r.URL.Path, "/toggle") {
-		var b struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if err := decode(w, r, &b, false); err != nil {
+		value, err := decodeRuleToggle(w, r)
+		if err != nil {
 			return err
 		}
-		if b.Enabled == nil {
-			return invalid("enabled is required")
-		}
-		*enabled = *b.Enabled
+		*enabled = value
 		return nil
 	}
 	return decode(w, r, v, false)

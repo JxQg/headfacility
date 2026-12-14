@@ -1,5 +1,10 @@
 package model
 
+import (
+	"fmt"
+	"slices"
+)
+
 const Version = "0.1.1"
 
 type NodeState string
@@ -72,36 +77,11 @@ type InboundRule struct {
 	UpdatedAt      string       `json:"updatedAt"`
 }
 
-// EffectiveProtocols returns the selected inbound protocols for a rule.
-// Legacy single-protocol configs remain valid and expand into a one-element list.
-func (r InboundRule) EffectiveProtocols() []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, 3)
-	add := func(v string) {
-		switch v {
-		case "tcp", "http", "udp":
-			if !seen[v] {
-				seen[v] = true
-				out = append(out, v)
-			}
-		}
-	}
-	for _, v := range r.Protocols {
-		add(v)
-	}
-	if len(out) == 0 {
-		add(r.Protocol)
-	}
-	return out
-}
-
 func (r InboundRule) HasProtocol(proto string) bool {
-	for _, v := range r.EffectiveProtocols() {
-		if v == proto {
-			return true
-		}
+	if r.Protocols == nil {
+		return r.Protocol == proto
 	}
-	return false
+	return slices.Contains(r.Protocols, proto)
 }
 
 func (r InboundRule) UsesUDP() bool  { return r.HasProtocol("udp") }
@@ -109,20 +89,15 @@ func (r InboundRule) UsesTCP() bool  { return r.HasProtocol("tcp") || r.HasProto
 func (r InboundRule) UsesHTTP() bool { return r.HasProtocol("http") }
 
 func (r InboundRule) PrimaryProtocol() string {
-	ps := r.EffectiveProtocols()
 	switch {
-	case len(ps) == 0:
-		return ""
-	case len(ps) == 1:
-		return ps[0]
-	case r.HasProtocol("http") && r.HasProtocol("tcp"):
-		return "http"
 	case r.HasProtocol("http"):
 		return "http"
 	case r.HasProtocol("tcp"):
 		return "tcp"
+	case r.UsesUDP():
+		return "udp"
 	default:
-		return ps[0]
+		return ""
 	}
 }
 
@@ -148,21 +123,45 @@ func (r InboundRule) TargetSyncEnabled() bool {
 }
 
 func (r InboundRule) TargetPortForListen(listenPort int) int {
-	if !r.TargetSyncEnabled() {
-		if r.TargetPortEnd > 0 && r.TargetPortEnd != r.TargetPort {
-			span := r.TargetPortEnd - r.TargetPort
-			off := listenPort - r.ListenPort
-			if off < 0 {
-				off = 0
-			}
-			if off > span {
-				off = span
-			}
-			return r.TargetPort + off
-		}
+	if !r.TargetSyncEnabled() && r.TargetEnd() == r.TargetPort {
 		return r.TargetPort
 	}
 	return r.TargetPort + (listenPort - r.ListenPort)
+}
+
+const (
+	MaxInboundTCPPorts = 128
+	MaxInboundUDPPorts = 32
+)
+
+type InboundPortUsage struct {
+	TCP, UDP int
+}
+
+func (u InboundPortUsage) Add(v InboundPortUsage) InboundPortUsage {
+	return InboundPortUsage{TCP: u.TCP + v.TCP, UDP: u.UDP + v.UDP}
+}
+
+func (u InboundPortUsage) Check() error {
+	if u.TCP > MaxInboundTCPPorts {
+		return fmt.Errorf("At most %d TCP/HTTP inbound ports may be enabled per profile", MaxInboundTCPPorts)
+	}
+	if u.UDP > MaxInboundUDPPorts {
+		return fmt.Errorf("At most %d UDP inbound ports may be enabled per profile", MaxInboundUDPPorts)
+	}
+	return nil
+}
+
+func (r InboundRule) PortUsage() InboundPortUsage {
+	var u InboundPortUsage
+	width := r.ListenEnd() - r.ListenPort + 1
+	if r.UsesTCP() {
+		u.TCP = width
+	}
+	if r.UsesUDP() {
+		u.UDP = width
+	}
+	return u
 }
 
 type ForwardStatus struct {
