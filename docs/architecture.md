@@ -117,7 +117,7 @@ Each `Profile` owns an isolated state directory under `<data-dir>` containing it
 
 - Exactly **one** `tsnet.Server` instance is started for the active profile.
 - The computer appears as **one** node in Headscale/Tailscale with a single `100.64.x.x` IP and hostname (e.g. `work-pc`).
-- All enabled `InboundRule` entries bind distinct ports on that single `tsnet.Server` (`tsnet.Listen("tcp", ":<listenPort>")` / `tsnet.ListenPacket("udp", ":<listenPort>")`).
+- All enabled `InboundRule` entries bind distinct non-overlapping port ranges on that single `tsnet.Server` (`listenPort`–`listenPortEnd`, where `tcp` and `http` share the TCP transport space and `udp` listens independently). Before binding, a node-wide `forward.Budget` (`core/internal/forward/budget.go`) reserves per-profile port quotas (up to **128 TCP/HTTP** ports and **32 UDP** ports); if any port or transport in a rule's range fails to bind, all already-bound listeners are closed and the reserved quota is rolled back atomically.
 - All outbound features (`OutboundProxyConfig` mixed SOCKS5/HTTP proxy and `OutboundForwardRule` local port forwards) reuse the same `tsnet.Server.Dial` function.
 
 Why single-node first?
@@ -139,22 +139,27 @@ The `Profile.nodeMode` field is intentionally included in `docs/ipc-contract.md`
 ```mermaid
 flowchart LR
     Peer["Remote Tailnet Peer<br/>(Phone / Laptop / Server)"]
-    TsnetL["tsnet Listener<br/>100.64.x.x:listenPort"]
-    Router{"Rule Protocol"}
+    TsnetL["tsnet Listeners<br/>100.64.x.x:listenPort..End<br/>(Budget + Atomic Rollback)"]
+    Sniff{"TCP + HTTP?<br/>First-Packet Sniff<br/>(2s / 8 KiB)"}
     TCP["TCP Transparent Proxy<br/>io.Copy bidirectional + metrics"]
     HTTP["HTTP/HTTPS Reverse Proxy<br/>Host override, X-Forwarded-*,<br/>WebSocket upgrade, Access Log"]
-    UDP["UDP Session Forwarder<br/>Per-peer NAT table,<br/>idleTimeoutSec (default 60s)"]
-    Target["Local / LAN Target<br/>targetHost:targetPort"]
+    UDP["UDP Session Forwarder<br/>Per-peer NAT table (1,024 cap),<br/>idleTimeoutSec (default 60s)"]
+    Target["Local / LAN Target<br/>targetHost:mappedPort"]
 
     Peer -->|"WireGuard / DERP"| TsnetL
-    TsnetL --> Router
-    Router -->|"tcp"| TCP --> Target
-    Router -->|"http"| HTTP --> Target
-    Router -->|"udp"| UDP --> Target
+    TsnetL -->|"tcp only"| TCP --> Target
+    TsnetL -->|"http only"| HTTP --> Target
+    TsnetL -->|"tcp + http"| Sniff
+    Sniff -->|"HTTP/1.0–1.1"| HTTP
+    Sniff -->|"other / timeout"| TCP
+    TsnetL -->|"udp"| UDP --> Target
 ```
 
+- **Multi-Protocol & First-Packet Sniffing (`core/internal/forward/sniff.go`)**: A rule can enable any combination of `tcp`, `http`, and `udp`. When `tcp` and `http` coexist on the same port, the listener inspects up to **8 KiB** within **2 seconds** for a plaintext `HTTP/1.0` or `HTTP/1.1` request line (including extension methods such as `PROPFIND`). Matched connections replay the buffered prefix into the HTTP reverse proxy (applying `httpOptions`); TLS, HTTP/2, non-HTTP traffic, server-first protocols, and connections hitting the time/byte limit replay the buffered bytes into transparent TCP forwarding.
+- **Port Ranges & Target Mapping (`core/internal/forward/forward.go`)**: Inclusive ranges (`listenPort`–`listenPortEnd`) bind one listener per port. By default (`targetPortSync: true`), `listenPort + i` maps to `targetPort + i`; with sync disabled, all listen ports can target a single fixed `targetPort` or an equal-length manual target range.
+- **Resource Governance (`core/internal/forward/budget.go`, `udp.go`)**: Enabled rules are bounded per profile to **128 TCP/HTTP** ports (a port with both `tcp` and `http` counts once) and **32 UDP** ports. UDP forwarding shares a node-wide cap of **1,024 active sessions** across IPv4 and IPv6 (dropping new sessions while full), and UDP listeners automatically rebind if the node's Tailnet IPs change.
 - **Live Telemetry**: Every inbound rule tracks `listening`, `lastError`, `activeConnections`, `bytesIn`, `bytesOut`, `rateInBps`, and `rateOutBps`, streamed at up to `1 Hz` via SSE `status` events while active.
-- **Target Probing**: `POST /api/v1/inbounds/{id}/probe` performs a quick local dial check to verify whether `targetHost:targetPort` is reachable before debugging tailnet connectivity.
+- **Target Probing**: `POST /api/v1/inbounds/{id}/probe` performs a quick local dial check against the first `targetPort` only (TCP when `tcp` or `http` is enabled, otherwise an empty UDP probe) before debugging tailnet connectivity.
 
 ### 5.2 On-Demand Outbound Tunnels
 

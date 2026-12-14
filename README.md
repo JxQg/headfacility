@@ -36,9 +36,10 @@ Running the official Tailscale client alongside proxy tools such as **Clash Verg
 ## Core Features
 
 - **Zero-Intrusion Single-Node Architecture**: Registers one `tsnet` node per active profile (one `100.64.x.x` IP and tailnet hostname) and multiplexes all inbound listeners and outbound tunnels over it.
-- **TCP Transparent Forwarding**: Expose local or LAN TCP services (`127.0.0.1` or reachable LAN IPs) directly on your tailnet node port with live connection count and byte-rate metrics.
+- **Multi-Protocol Inbound Rules & Port Ranges**: Select any combination of `TCP`, `HTTP`, and `UDP` per rule across a single port or an inclusive port range (e.g., `8080-8090`). When `TCP` and `HTTP` share a port, first-packet sniffing (2s / 8 KiB limit) routes plaintext HTTP/1.0–1.1 requests to the HTTP reverse proxy and forwards all other traffic as transparent TCP. Target ports sync by offset by default or can be switched to a fixed single port or equal-length manual range, with per-profile port budgets (128 TCP/HTTP, 32 UDP), overlap conflict checks, and backward compatibility for legacy single-protocol/single-port configs.
+- **TCP Transparent Forwarding**: Expose local or LAN TCP services (`127.0.0.1` or reachable LAN IPs) directly on your tailnet node port(s) with live connection count and byte-rate metrics.
 - **HTTP Reverse Proxy**: Built-in HTTP/HTTPS reverse proxy with WebSocket upgrade support, configurable `Host` header override or preservation, `X-Forwarded-*` / `X-Real-IP` injection, optional TLS skip-verify for self-signed upstreams, and structured HTTP access logs.
-- **UDP Session Forwarding**: Stateful UDP forwarding with configurable idle session timeout (default `60s`).
+- **UDP Session Forwarding**: Stateful UDP forwarding with configurable idle session timeout (default `60s`) and a node-wide cap of 1,024 active UDP sessions.
 - **On-Demand Outbound Tunnels**:
   - **Mixed Local Proxy**: One-click SOCKS5 + HTTP proxy (default `127.0.0.1:10808`) that dials through your tailnet without modifying OS proxy settings.
   - **Remote Port Local Mapping**: Map remote tailnet endpoints (e.g., `home-nas:5432` or `100.64.0.10:5432`) to local loopback ports (e.g., `127.0.0.1:15432`).
@@ -80,7 +81,7 @@ Download the latest release for your platform from [GitHub Releases](../../relea
 ### 3. Publish a Local Service
 
 1. Go to **Inbound Rules** and click **Add Rule**.
-2. Select protocol (`TCP`, `HTTP`, or `UDP`), set the tailnet **Listen Port**, and enter the local **Target Host** and **Target Port** (e.g. `127.0.0.1:8080`).
+2. Select one or more protocols (`TCP`, `HTTP`, `UDP`; combining `TCP` + `HTTP` enables automatic first-packet sniffing), set a tailnet **Listen Port** or range (e.g. `8080` or `8080-8090`), and enter the local **Target Host** and **Target Port** (e.g. `127.0.0.1:8080`, synced by offset by default or switchable to a fixed port / manual range).
 3. Enable the rule—listeners hot-reload immediately without restarting the node. Use **Probe** to verify local target reachability and **QR Code** to share the tailnet URL.
 
 ### 4. Coexistence with Clash Verge / Bettbox / Mihomo
