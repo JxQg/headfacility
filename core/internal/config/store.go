@@ -70,6 +70,13 @@ func clone(data model.ConfigExportBundle) model.ConfigExportBundle {
 			v := *opt
 			inbounds[i].UDPOptions = &v
 		}
+		if sync := inbounds[i].TargetPortSync; sync != nil {
+			v := *sync
+			inbounds[i].TargetPortSync = &v
+		}
+		if len(inbounds[i].Protocols) > 0 {
+			inbounds[i].Protocols = append([]string{}, inbounds[i].Protocols...)
+		}
 	}
 	proxies := make(map[string]model.OutboundProxyConfig, len(data.OutboundProxyByProfile))
 	for k, v := range data.OutboundProxyByProfile {
@@ -213,6 +220,11 @@ func optionalPortOK(raw string) bool {
 	return err == nil && portOK(n)
 }
 
+type portRange struct {
+	start, end int
+	name       string
+}
+
 func endpoint(s string, loopback bool) bool {
 	h, p, err := net.SplitHostPort(s)
 	if err != nil {
@@ -309,16 +321,25 @@ func Validate(d *model.ConfigExportBundle) error {
 		}
 	}
 	seen := map[string]bool{}
-	ports := map[string]string{}
+	tcpRanges := map[string][]portRange{}
+	udpRanges := map[string][]portRange{}
+	portUsage := map[string]model.InboundPortUsage{}
 	for i := range d.Inbounds {
 		r := &d.Inbounds[i]
-		if !validID(r.ID) || seen[r.ID] || !profiles[r.ProfileID] || strings.TrimSpace(r.Name) == "" || !portOK(r.ListenPort) || !portOK(r.TargetPort) || !validHost(r.TargetHost) {
+		if !validID(r.ID) || seen[r.ID] || !profiles[r.ProfileID] || strings.TrimSpace(r.Name) == "" || !validHost(r.TargetHost) {
 			return invalid("Invalid inbound rule")
 		}
 		seen[r.ID] = true
-		switch r.Protocol {
-		case "tcp":
-		case "http":
+		protocols := normalizeInboundProtocols(r)
+		if len(protocols) == 0 {
+			return invalid("Invalid inbound protocol")
+		}
+		r.Protocols = protocols
+		r.Protocol = r.PrimaryProtocol()
+		if err := normalizeInboundPorts(r); err != nil {
+			return err
+		}
+		if r.UsesHTTP() {
 			if r.HTTPOptions == nil {
 				r.HTTPOptions = &model.HTTPOptions{PassForwardedHeaders: true}
 			}
@@ -328,7 +349,10 @@ func Validate(d *model.ConfigExportBundle) error {
 			if r.HTTPOptions.TargetScheme != "http" && r.HTTPOptions.TargetScheme != "https" || strings.ContainsAny(r.HTTPOptions.HostHeaderOverride, "\r\n\t /") {
 				return invalid("Invalid HTTP rule options")
 			}
-		case "udp":
+		} else {
+			r.HTTPOptions = nil
+		}
+		if r.UsesUDP() {
 			if r.UDPOptions == nil {
 				r.UDPOptions = &model.UDPOptions{}
 			}
@@ -338,28 +362,28 @@ func Validate(d *model.ConfigExportBundle) error {
 			if r.UDPOptions.IdleTimeoutSec < 1 || r.UDPOptions.IdleTimeoutSec > 86400 {
 				return invalid("Invalid UDP idle timeout")
 			}
-		default:
-			return invalid("Invalid inbound protocol")
-		}
-		if r.Protocol != "http" {
-			r.HTTPOptions = nil
-		}
-		if r.Protocol != "udp" {
+		} else {
 			r.UDPOptions = nil
 		}
 		if err := dates(&r.CreatedAt, &r.UpdatedAt); err != nil {
 			return err
 		}
 		if r.Enabled {
-			transport := "tcp"
-			if r.Protocol == "udp" {
-				transport = "udp"
+			if r.UsesTCP() {
+				if err := registerPortRange(tcpRanges, r.ProfileID, r.ListenPort, r.ListenEnd(), r.Name, "TCP/HTTP"); err != nil {
+					return err
+				}
 			}
-			key := r.ProfileID + "/" + transport + "/" + strconv.Itoa(r.ListenPort)
-			if other, ok := ports[key]; ok {
-				return &model.APIError{Status: 409, Code: "PORT_CONFLICT", Message: strings.ToUpper(transport) + " port " + strconv.Itoa(r.ListenPort) + " is already in use by rule '" + other + "'"}
+			if r.UsesUDP() {
+				if err := registerPortRange(udpRanges, r.ProfileID, r.ListenPort, r.ListenEnd(), r.Name, "UDP"); err != nil {
+					return err
+				}
 			}
-			ports[key] = r.Name
+			usage := portUsage[r.ProfileID].Add(r.PortUsage())
+			if err := usage.Check(); err != nil {
+				return invalid(err.Error())
+			}
+			portUsage[r.ProfileID] = usage
 		}
 	}
 	binds := map[string]bool{}
@@ -419,5 +443,86 @@ func dates(created, updated *string) error {
 			return invalid("Timestamps must use RFC3339")
 		}
 	}
+	return nil
+}
+
+func normalizeInboundProtocols(r *model.InboundRule) []string {
+	input := r.Protocols
+	if input == nil {
+		input = []string{r.Protocol}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, 3)
+	for _, v := range input {
+		v = strings.ToLower(strings.TrimSpace(v))
+		switch v {
+		case "tcp", "http", "udp":
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		default:
+			return nil
+		}
+	}
+	return out
+}
+
+func normalizeInboundPorts(r *model.InboundRule) error {
+	if !portOK(r.ListenPort) || !portOK(r.TargetPort) {
+		return invalid("Invalid inbound rule")
+	}
+	if r.ListenPortEnd == 0 {
+		r.ListenPortEnd = r.ListenPort
+	}
+	if !portOK(r.ListenPortEnd) || r.ListenPortEnd < r.ListenPort {
+		return invalid("Invalid listen port range")
+	}
+	syncPorts := r.TargetSyncEnabled()
+	if r.TargetPortSync == nil {
+		r.TargetPortSync = &syncPorts
+	}
+	span := r.ListenPortEnd - r.ListenPort
+	if syncPorts {
+		end := r.TargetPort + span
+		if !portOK(end) {
+			return invalid("Synced target port range exceeds 65535")
+		}
+		r.TargetPortEnd = end
+	} else {
+		if r.TargetPortEnd == 0 {
+			r.TargetPortEnd = r.TargetPort
+		}
+		if !portOK(r.TargetPortEnd) || r.TargetPortEnd < r.TargetPort {
+			return invalid("Invalid target port range")
+		}
+		if r.TargetPortEnd != r.TargetPort && r.TargetPortEnd-r.TargetPort != span {
+			return invalid("Manual target must be a single port or match the listen range length")
+		}
+	}
+	return nil
+}
+
+func registerPortRange(byProfile map[string][]portRange, profileID string, start, end int, name, transport string) error {
+	for _, other := range byProfile[profileID] {
+		overlapStart := start
+		if other.start > overlapStart {
+			overlapStart = other.start
+		}
+		overlapEnd := end
+		if other.end < overlapEnd {
+			overlapEnd = other.end
+		}
+		if overlapStart <= overlapEnd {
+			msg := transport + " port "
+			if overlapStart == overlapEnd {
+				msg += strconv.Itoa(overlapStart)
+			} else {
+				msg += strconv.Itoa(overlapStart) + "-" + strconv.Itoa(overlapEnd)
+			}
+			return &model.APIError{Status: 409, Code: "PORT_CONFLICT", Message: msg + " is already in use by rule '" + other.name + "'"}
+		}
+	}
+	byProfile[profileID] = append(byProfile[profileID], portRange{start: start, end: end, name: name})
 	return nil
 }

@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ func TestTCPEchoAndCounters(t *testing.T) {
 	stats := &telemetry.Counter{}
 	stats.Tick(time.Now())
 	registry := &telemetry.Connections{}
-	r := model.InboundRule{ID: "echo", Protocol: "tcp", TargetHost: "127.0.0.1", TargetPort: up.Addr().(*net.TCPAddr).Port}
+	r := model.InboundRule{ID: "echo", Protocol: "tcp", ListenPort: edge.Addr().(*net.TCPAddr).Port, TargetHost: "127.0.0.1", TargetPort: up.Addr().(*net.TCPAddr).Port}
 	f, err := Start(listeners{tcp: edge}, r, (&net.Dialer{}).DialContext, stats, registry, telemetry.NewLogs(20, &telemetry.Hub{}))
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +94,7 @@ func TestHTTPHeadersTLSWebSocketAndAccessLogs(t *testing.T) {
 	edge := testutil.TCP(t)
 	logs := telemetry.NewLogs(20, &telemetry.Hub{})
 	stats := &telemetry.Counter{}
-	r := model.InboundRule{ID: "web", Protocol: "http", TargetHost: "127.0.0.1", TargetPort: up.Listener.Addr().(*net.TCPAddr).Port,
+	r := model.InboundRule{ID: "web", Protocol: "http", ListenPort: edge.Addr().(*net.TCPAddr).Port, TargetHost: "127.0.0.1", TargetPort: up.Listener.Addr().(*net.TCPAddr).Port,
 		HTTPOptions: &model.HTTPOptions{TargetScheme: "https", HostHeaderOverride: "override.internal", PreserveHost: true, PassForwardedHeaders: true, EnableAccessLog: true, InsecureSkipVerify: true}}
 	f, err := Start(listeners{tcp: edge}, r, (&net.Dialer{}).DialContext, stats, &telemetry.Connections{}, logs)
 	if err != nil {
@@ -146,17 +148,8 @@ func TestHTTPHeadersTLSWebSocketAndAccessLogs(t *testing.T) {
 func TestUDPForwardAndIdleCleanup(t *testing.T) {
 	u := testutil.UDP(t)
 	l := testutil.UDP(t)
-	go func() {
-		b := make([]byte, 65536)
-		for {
-			n, addr, err := u.ReadFromUDP(b)
-			if err != nil {
-				return
-			}
-			_, _ = u.WriteToUDP(b[:n], addr)
-		}
-	}()
-	r := model.InboundRule{ID: "dns", Protocol: "udp", TargetHost: "127.0.0.1", TargetPort: u.LocalAddr().(*net.UDPAddr).Port, UDPOptions: &model.UDPOptions{IdleTimeoutSec: 1}}
+	go echoUDP(u)
+	r := model.InboundRule{ID: "dns", Protocol: "udp", ListenPort: l.LocalAddr().(*net.UDPAddr).Port, TargetHost: "127.0.0.1", TargetPort: u.LocalAddr().(*net.UDPAddr).Port, UDPOptions: &model.UDPOptions{IdleTimeoutSec: 1}}
 	reg := &telemetry.Connections{}
 	stats := &telemetry.Counter{}
 	dial := (&net.Dialer{}).DialContext
@@ -183,5 +176,203 @@ func TestUDPForwardAndIdleCleanup(t *testing.T) {
 	testutil.Eventually(t, func() bool { return len(reg.List()) == 0 })
 	if res := Probe(context.Background(), r, dial); !res.Reachable {
 		t.Fatalf("udp probe: %+v", res)
+	}
+}
+
+func TestTCPHTTPSniffDispatch(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "body read failed", 400)
+			return
+		}
+		fmt.Fprintf(w, "%s %s %s %s", r.Method, r.Host, r.URL.Path, body)
+	}))
+	t.Cleanup(up.Close)
+	echo := testutil.EchoTCP(t)
+	edge := testutil.TCP(t)
+	udpOrigin := testutil.UDP(t)
+	go echoUDP(udpOrigin)
+	edgeUDP := testutil.UDP(t)
+	var dials atomic.Int32
+	// Per-connection dials make it possible to assert the actual branch, not just an HTTP-looking response.
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network == "udp" {
+			addr = udpOrigin.LocalAddr().String()
+		} else if dials.Add(1) > 1 {
+			addr = echo.Addr().String()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	r := model.InboundRule{
+		ID: "sniff", Protocols: []string{"tcp", "http", "udp"},
+		ListenPort: edge.Addr().(*net.TCPAddr).Port,
+		TargetHost: "127.0.0.1", TargetPort: up.Listener.Addr().(*net.TCPAddr).Port,
+		HTTPOptions: &model.HTTPOptions{TargetScheme: "http", HostHeaderOverride: "override.example", EnableAccessLog: true},
+	}
+	logs := telemetry.NewLogs(20, &telemetry.Hub{})
+	f, err := Start(listeners{tcp: edge, udp: edgeUDP}, r, dial, &telemetry.Counter{}, &telemetry.Connections{}, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	c := testutil.Dial(t, "tcp", edge.Addr().String())
+	for _, part := range []string{"PR", "OPFI", "ND /hello HT", "TP/1.1\r", "\nHost: incoming.example\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata"} {
+		if _, err := io.WriteString(c, part); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || res.StatusCode != 200 || string(body) != "PROPFIND override.example /hello data" {
+		t.Fatalf("HTTP path: %d %q %v", res.StatusCode, body, err)
+	}
+	testutil.Eventually(t, func() bool { return len(logs.Query(10, "info", "http_access", r.ID)) == 1 })
+	for _, payload := range []string{
+		"GET \x00\xffnot-http\r\nmore bytes",
+		"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+		"GET /" + strings.Repeat("x", sniffLimit) + " HTTP/1.1\r\n\r\n",
+	} {
+		client := testutil.Dial(t, "tcp", edge.Addr().String())
+		assertEcho(t, client, payload)
+		client.Close()
+	}
+	assertEcho(t, testutil.Dial(t, "udp", edgeUDP.LocalAddr().String()), "udp-echo")
+	if n := len(logs.Query(10, "info", "http_access", r.ID)); n != 1 {
+		t.Fatalf("unexpected HTTP requests: %d", n)
+	}
+}
+
+func TestTCPHTTPSniffFallsBackAfterTimeout(t *testing.T) {
+	for _, prefix := range []string{"", "GET /pending"} {
+		name := "server-first"
+		if prefix != "" {
+			name = "partial-prefix"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			origin, edge := testutil.TCP(t), testutil.TCP(t)
+			go func() {
+				c, err := origin.AcceptTCP()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				if _, err := io.WriteString(c, "hello from origin\n"); err == nil {
+					_, _ = io.Copy(c, c)
+				}
+			}()
+			r := model.InboundRule{
+				ID: "greeting", Protocols: []string{"tcp", "http"},
+				ListenPort: edge.Addr().(*net.TCPAddr).Port,
+				TargetHost: "127.0.0.1", TargetPort: origin.Addr().(*net.TCPAddr).Port,
+			}
+			f, err := Start(listeners{tcp: edge}, r, (&net.Dialer{}).DialContext, &telemetry.Counter{}, &telemetry.Connections{}, telemetry.NewLogs(10, &telemetry.Hub{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(f.Close)
+			c := testutil.Dial(t, "tcp", edge.Addr().String())
+			_ = c.SetDeadline(time.Now().Add(6 * time.Second))
+			if _, err := io.WriteString(c, prefix); err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(c)
+			if got, err := br.ReadString('\n'); err != nil || got != "hello from origin\n" {
+				t.Fatalf("greeting = %q, %v", got, err)
+			}
+			const tail = " suffix after timeout\x00"
+			if _, err := io.WriteString(c, tail); err != nil {
+				t.Fatal(err)
+			}
+			want := prefix + tail
+			b := make([]byte, len(want))
+			if _, err := io.ReadFull(br, b); err != nil || string(b) != want {
+				t.Fatalf("relay after deadline: %q, %v; want %q", b, err, want)
+			}
+		})
+	}
+}
+
+func echoUDP(up *net.UDPConn) {
+	var b [65536]byte
+	for {
+		n, addr, err := up.ReadFromUDP(b[:])
+		if err != nil {
+			return
+		}
+		_, _ = up.WriteToUDP(b[:n], addr)
+	}
+}
+
+func assertEcho(t testing.TB, c net.Conn, payload string) {
+	t.Helper()
+	if _, err := io.WriteString(c, payload); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, len(payload))
+	if n, err := io.ReadFull(c, b); err != nil || string(b) != payload {
+		t.Fatalf("echo: got %d bytes (match=%t), want %d, error %v", n, string(b) == payload, len(payload), err)
+	}
+}
+
+type listenerFuncs struct {
+	tcp func(string, string) (net.Listener, error)
+	udp func(int) ([]net.PacketConn, error)
+}
+
+func (l listenerFuncs) Listen(network, address string) (net.Listener, error) {
+	return l.tcp(network, address)
+}
+func (l listenerFuncs) ListenUDP(port int) ([]net.PacketConn, error) { return l.udp(port) }
+
+func TestPortRangeOffsetMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sync bool
+		end  int
+		want []string
+	}{
+		{"sync", true, 0, []string{"9000", "9001", "9002"}},
+		{"manual-fixed", false, 9000, []string{"9000", "9000", "9000"}},
+		{"manual-equal", false, 9002, []string{"9000", "9001", "9002"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := testutil.EchoTCP(t)
+			edges := []*net.TCPListener{testutil.TCP(t), testutil.TCP(t), testutil.TCP(t)}
+			l := listenerFuncs{tcp: func(_, addr string) (net.Listener, error) {
+				_, port, _ := net.SplitHostPort(addr)
+				p, err := strconv.Atoi(port)
+				if err != nil || p < 8000 || p > 8002 {
+					return nil, fmt.Errorf("unexpected listen address %q", addr)
+				}
+				return edges[p-8000], nil
+			}}
+			dials := make(chan string, len(edges))
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials <- addr
+				return (&net.Dialer{}).DialContext(ctx, network, origin.Addr().String())
+			}
+			r := model.InboundRule{ID: "range", Protocol: "tcp", ListenPort: 8000, ListenPortEnd: 8002,
+				TargetHost: "127.0.0.1", TargetPort: 9000, TargetPortEnd: tc.end, TargetPortSync: &tc.sync}
+			f, err := Start(l, r, dial, &telemetry.Counter{}, &telemetry.Connections{}, telemetry.NewLogs(10, &telemetry.Hub{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(f.Close)
+			for i, edge := range edges {
+				c := testutil.Dial(t, "tcp", edge.Addr().String())
+				assertEcho(t, c, "range echo")
+				c.Close()
+				if got := <-dials; got != net.JoinHostPort("127.0.0.1", tc.want[i]) {
+					t.Fatalf("unexpected target %s for port %d", got, r.ListenPort+i)
+				}
+			}
+		})
 	}
 }

@@ -17,25 +17,27 @@ type session struct {
 	last  time.Time
 }
 
-func udp(ctx context.Context, pc net.PacketConn, rule model.InboundRule, target string, dial stream.Dial, stats *telemetry.Counter, registry *telemetry.Connections, failed func(error)) {
+func udp(ctx context.Context, pc net.PacketConn, rule model.InboundRule, target string, dial stream.Dial, stats *telemetry.Counter, registry *telemetry.Connections, failed func(error), budget *Budget) {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer pc.Close()
 	idle := 60 * time.Second
 	if rule.UDPOptions != nil && rule.UDPOptions.IdleTimeoutSec > 0 {
 		idle = time.Duration(rule.UDPOptions.IdleTimeoutSec) * time.Second
 	}
 	var mu sync.Mutex
+	var workers sync.WaitGroup
 	sessions := map[string]*session{}
 	closeSession := func(key string, s *session) { delete(sessions, key); s.conn.Close(); s.stats.Close() }
 	defer func() {
+		cancel()
+		pc.Close()
 		mu.Lock()
-		defer mu.Unlock()
 		for k, s := range sessions {
 			closeSession(k, s)
 		}
+		mu.Unlock()
+		workers.Wait()
 	}()
-	go func() {
+	workers.Go(func() {
 		t := time.NewTicker(min(time.Second, idle/2))
 		defer t.Stop()
 		for {
@@ -52,7 +54,7 @@ func udp(ctx context.Context, pc net.PacketConn, rule model.InboundRule, target 
 				mu.Unlock()
 			}
 		}
-	}()
+	})
 	buf := make([]byte, 65536)
 	for {
 		n, peer, err := pc.ReadFrom(buf)
@@ -68,21 +70,22 @@ func udp(ctx context.Context, pc net.PacketConn, rule model.InboundRule, target 
 		if s != nil {
 			s.last = time.Now()
 		}
-		full := len(sessions) >= 1024
 		mu.Unlock()
 		if s == nil {
-			if full {
+			if !budget.acquireUDP() {
 				continue
 			}
 			c, err := dialTarget(ctx, dial, "udp", target)
 			if err != nil {
+				budget.releaseUDP()
 				continue
 			}
 			s = &session{conn: c, stats: registry.Open(stats, "inbound", rule.ID, rule.Name, "udp", key, target), last: time.Now()}
 			mu.Lock()
 			sessions[key] = s
 			mu.Unlock()
-			go func(s *session, peer net.Addr, key string) {
+			workers.Go(func() {
+				defer budget.releaseUDP()
 				defer func() {
 					mu.Lock()
 					defer mu.Unlock()
@@ -109,7 +112,7 @@ func udp(ctx context.Context, pc net.PacketConn, rule model.InboundRule, target 
 						return
 					}
 				}
-			}(s, peer, key)
+			})
 		}
 		n, _ = s.conn.Write(buf[:n])
 		s.stats.AddIn(n)

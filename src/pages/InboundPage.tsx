@@ -30,6 +30,13 @@ import {
   parseErrorMessage,
   stripTrailingDot,
 } from "@/utils/format";
+import {
+  effectiveProtocols,
+  formatPortRange,
+  listenEnd,
+  protocolBadgeLabel,
+  targetEnd,
+} from "@/utils/inbound";
 
 type FilterProto = "all" | InboundProtocol;
 
@@ -59,14 +66,15 @@ export const InboundPage: React.FC = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return inbounds.filter((rule) => {
-      if (protoFilter !== "all" && rule.protocol !== protoFilter) return false;
+      if (protoFilter !== "all" && !effectiveProtocols(rule).includes(protoFilter)) return false;
       if (!q) return true;
       return (
         rule.name.toLowerCase().includes(q) ||
         rule.note.toLowerCase().includes(q) ||
         rule.targetHost.toLowerCase().includes(q) ||
-        String(rule.listenPort).includes(q) ||
-        String(rule.targetPort).includes(q)
+        formatPortRange(rule.listenPort, listenEnd(rule)).includes(q) ||
+        formatPortRange(rule.targetPort, targetEnd(rule)).includes(q) ||
+        protocolBadgeLabel(effectiveProtocols(rule)).toLowerCase().includes(q)
       );
     });
   }, [inbounds, protoFilter, query]);
@@ -74,9 +82,9 @@ export const InboundPage: React.FC = () => {
   const counts = useMemo(
     () => ({
       all: inbounds.length,
-      tcp: inbounds.filter((r) => r.protocol === "tcp").length,
-      http: inbounds.filter((r) => r.protocol === "http").length,
-      udp: inbounds.filter((r) => r.protocol === "udp").length,
+      tcp: inbounds.filter((r) => effectiveProtocols(r).includes("tcp")).length,
+      http: inbounds.filter((r) => effectiveProtocols(r).includes("http")).length,
+      udp: inbounds.filter((r) => effectiveProtocols(r).includes("udp")).length,
     }),
     [inbounds],
   );
@@ -139,7 +147,8 @@ export const InboundPage: React.FC = () => {
       return;
     }
     // The Tailnet HTTP listener always serves plaintext HTTP inside WireGuard.
-    const ep = buildServiceEndpoint(host, rule.listenPort, rule.protocol, "http");
+    const primary = effectiveProtocols(rule).includes("http") ? "http" : effectiveProtocols(rule).includes("tcp") ? "tcp" : "udp";
+    const ep = buildServiceEndpoint(host, rule.listenPort, primary, "http");
     void copyWithToast(ep, ep);
   };
 
@@ -250,8 +259,13 @@ export const InboundPage: React.FC = () => {
                   const st = status.inboundStatuses[rule.id];
                   const listening = Boolean(st?.listening);
                   const probe = st?.targetReachable ?? null;
+                  const protos = effectiveProtocols(rule);
                   const protoTone =
-                    rule.protocol === "http" ? "blue" : rule.protocol === "udp" ? "amber" : "slate";
+                    protos.includes("http")
+                      ? "blue"
+                      : protos.includes("udp") && !protos.includes("tcp")
+                        ? "amber"
+                        : "slate";
                   const probeDot =
                     probe === true
                       ? "bg-emerald-500"
@@ -300,21 +314,21 @@ export const InboundPage: React.FC = () => {
 
                       <td className="px-3 py-2.5 align-middle">
                         <Badge tone={protoTone} mono className="uppercase">
-                          {rule.protocol}
+                          {protocolBadgeLabel(protos)}
                         </Badge>
                       </td>
 
                       <td className="font-mono-num px-3 py-2.5 align-middle text-[12px]">
                         <div className="inline-flex items-center gap-1.5">
                           <span className="font-semibold text-[#0F4C81] dark:text-[#38BDF8]">
-                            :{rule.listenPort}
+                            :{formatPortRange(rule.listenPort, listenEnd(rule))}
                           </span>
                           <ArrowRight className="h-3 w-3 text-[#94A3B8]" />
                           <span className="text-[#0F172A] dark:text-[#F1F5F9]">
-                            {rule.protocol === "http" && rule.httpOptions
+                            {protos.includes("http") && rule.httpOptions
                               ? `${rule.httpOptions.targetScheme}://`
                               : ""}
-                            {rule.targetHost}:{rule.targetPort}
+                            {rule.targetHost}:{formatPortRange(rule.targetPort, targetEnd(rule))}
                           </span>
                         </div>
                       </td>

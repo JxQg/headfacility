@@ -1,5 +1,10 @@
 package model
 
+import (
+	"fmt"
+	"slices"
+)
+
 const Version = "0.1.1"
 
 type NodeState string
@@ -53,19 +58,110 @@ type UDPOptions struct {
 }
 
 type InboundRule struct {
-	ID          string       `json:"id"`
-	ProfileID   string       `json:"profileId"`
-	Name        string       `json:"name"`
-	Enabled     bool         `json:"enabled"`
-	Protocol    string       `json:"protocol"`
-	ListenPort  int          `json:"listenPort"`
-	TargetHost  string       `json:"targetHost"`
-	TargetPort  int          `json:"targetPort"`
-	HTTPOptions *HTTPOptions `json:"httpOptions,omitempty"`
-	UDPOptions  *UDPOptions  `json:"udpOptions,omitempty"`
-	Note        string       `json:"note"`
-	CreatedAt   string       `json:"createdAt"`
-	UpdatedAt   string       `json:"updatedAt"`
+	ID             string       `json:"id"`
+	ProfileID      string       `json:"profileId"`
+	Name           string       `json:"name"`
+	Enabled        bool         `json:"enabled"`
+	Protocol       string       `json:"protocol"`
+	Protocols      []string     `json:"protocols,omitempty"`
+	ListenPort     int          `json:"listenPort"`
+	ListenPortEnd  int          `json:"listenPortEnd,omitempty"`
+	TargetHost     string       `json:"targetHost"`
+	TargetPort     int          `json:"targetPort"`
+	TargetPortEnd  int          `json:"targetPortEnd,omitempty"`
+	TargetPortSync *bool        `json:"targetPortSync,omitempty"`
+	HTTPOptions    *HTTPOptions `json:"httpOptions,omitempty"`
+	UDPOptions     *UDPOptions  `json:"udpOptions,omitempty"`
+	Note           string       `json:"note"`
+	CreatedAt      string       `json:"createdAt"`
+	UpdatedAt      string       `json:"updatedAt"`
+}
+
+func (r InboundRule) HasProtocol(proto string) bool {
+	if r.Protocols == nil {
+		return r.Protocol == proto
+	}
+	return slices.Contains(r.Protocols, proto)
+}
+
+func (r InboundRule) UsesUDP() bool  { return r.HasProtocol("udp") }
+func (r InboundRule) UsesTCP() bool  { return r.HasProtocol("tcp") || r.HasProtocol("http") }
+func (r InboundRule) UsesHTTP() bool { return r.HasProtocol("http") }
+
+func (r InboundRule) PrimaryProtocol() string {
+	switch {
+	case r.HasProtocol("http"):
+		return "http"
+	case r.HasProtocol("tcp"):
+		return "tcp"
+	case r.UsesUDP():
+		return "udp"
+	default:
+		return ""
+	}
+}
+
+func (r InboundRule) ListenEnd() int {
+	if r.ListenPortEnd > 0 {
+		return r.ListenPortEnd
+	}
+	return r.ListenPort
+}
+
+func (r InboundRule) TargetEnd() int {
+	if r.TargetPortEnd > 0 {
+		return r.TargetPortEnd
+	}
+	return r.TargetPort
+}
+
+func (r InboundRule) TargetSyncEnabled() bool {
+	if r.TargetPortSync == nil {
+		return true
+	}
+	return *r.TargetPortSync
+}
+
+func (r InboundRule) TargetPortForListen(listenPort int) int {
+	if !r.TargetSyncEnabled() && r.TargetEnd() == r.TargetPort {
+		return r.TargetPort
+	}
+	return r.TargetPort + (listenPort - r.ListenPort)
+}
+
+const (
+	MaxInboundTCPPorts = 128
+	MaxInboundUDPPorts = 32
+)
+
+type InboundPortUsage struct {
+	TCP, UDP int
+}
+
+func (u InboundPortUsage) Add(v InboundPortUsage) InboundPortUsage {
+	return InboundPortUsage{TCP: u.TCP + v.TCP, UDP: u.UDP + v.UDP}
+}
+
+func (u InboundPortUsage) Check() error {
+	if u.TCP > MaxInboundTCPPorts {
+		return fmt.Errorf("At most %d TCP/HTTP inbound ports may be enabled per profile", MaxInboundTCPPorts)
+	}
+	if u.UDP > MaxInboundUDPPorts {
+		return fmt.Errorf("At most %d UDP inbound ports may be enabled per profile", MaxInboundUDPPorts)
+	}
+	return nil
+}
+
+func (r InboundRule) PortUsage() InboundPortUsage {
+	var u InboundPortUsage
+	width := r.ListenEnd() - r.ListenPort + 1
+	if r.UsesTCP() {
+		u.TCP = width
+	}
+	if r.UsesUDP() {
+		u.UDP = width
+	}
+	return u
 }
 
 type ForwardStatus struct {

@@ -116,9 +116,13 @@ export interface InboundRule {
   name: string;
   enabled: boolean;
   protocol: InboundProtocol;
+  protocols?: InboundProtocol[]; // nonempty if supplied; legacy payloads use `protocol`
   listenPort: number;            // 1..65535 on Tailnet node
+  listenPortEnd?: number;        // inclusive end; omit/equal means single port
   targetHost: string;            // e.g. "127.0.0.1" or LAN IP
   targetPort: number;            // 1..65535
+  targetPortEnd?: number;        // inclusive end; derived when synced
+  targetPortSync?: boolean;      // default true: target ports follow listen offsets
   httpOptions?: HttpRuleOptions;
   udpOptions?: UdpRuleOptions;
   note: string;
@@ -323,6 +327,14 @@ export interface ConfigExportBundle {
 | `GET` | `/config/export` | - | `ConfigExportBundle` | 导出脱敏配置 |
 | `POST` | `/config/import` | `ConfigExportBundle` | `{"ok":true,"importedProfiles":number,"importedInbounds":number}` | 导入脱敏配置 |
 | `GET` | `/events` | - | `text/event-stream` | SSE 实时事件流 |
+
+### 4.1 入站规则兼容与映射
+
+- 旧配置的单个 `protocol`、`listenPort` 和 `targetPort` 仍可读取。Core 返回和导出完整的 `protocols`，并保留 `protocol` 作为兼容字段（优先级为 `http`、`tcp`、`udp`）。`PUT` 只更新请求包含的字段：只传 `protocol` 会替换为单协议，只传 `listenPort` 会改为单个监听端口；同时传入对应的新字段时，以 `protocols` 或 `listenPortEnd` 为准。只传 `targetPort` 时，手动映射改为固定目标，同步映射重新计算结束端口。仅修改名称、启停或备注等字段不会改变协议和端口范围。
+- 同步开启（默认）时，目标起始端口独立设置，监听 `start+i` 映射到 `targetPort+i`。`targetPortEnd` 由 Core 计算，超出 `65535` 时拒绝保存。取消同步后，省略 `targetPortEnd` 或将其设为 `targetPort` 表示所有监听端口转发至同一目标端口；否则目标范围必须与监听范围等长，逐端口映射。例如 `8080-8082` 可以映射到固定的 `9000`，或映射到 `9000-9002`，不能映射到 `9000-9001`。改变已手动映射的监听范围长度时，应同时提交有效的目标映射。
+- 同一端口同时启用 `tcp` 与 `http` 时，Core 在 2 秒、8 KiB 内识别首条明文 HTTP/1.0 或 HTTP/1.1 请求行（含扩展方法，例如 `PROPFIND`）。匹配的连接进入 HTTP 反向代理并使用 `httpOptions`；TLS、HTTP/2、非 HTTP 连接以及在时限或字节上限内未匹配的连接走透明 TCP，已读取字节原样转发。仅启用 `http` 时不经过嗅探。
+- 只有同一 Profile 内两条**已启用**规则在同一传输空间的监听区间重叠才返回 `409 PORT_CONFLICT`。TCP 和 HTTP 共用一个空间；UDP 独立。每个 Profile 最多可启用 128 个 TCP/HTTP 监听端口和 32 个 UDP 监听端口；同一端口上的 TCP+HTTP 只计一次。UDP 会话在整个节点（含 IPv4/IPv6）共享 1024 个名额，达到上限后暂不接受新会话。
+- `POST /inbounds/{id}/probe` 只检查首个目标端口 `targetPort` 和一种传输协议：规则含 TCP 或 HTTP 时尝试建立 TCP 连接，否则发送 UDP 探测包并等待回复。结果不代表整个端口范围或其他协议可达，也不是 HTTP 应用层检查。
 
 ---
 

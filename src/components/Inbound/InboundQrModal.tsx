@@ -5,6 +5,7 @@ import { Copy } from "lucide-react";
 import { Modal, secondaryBtnClass } from "@/components/ui/Primitives";
 import type { InboundRule } from "@/types/ipc";
 import { buildServiceEndpoint } from "@/utils/format";
+import { effectiveProtocols } from "@/utils/inbound";
 
 interface Props {
   rule: InboundRule | null;
@@ -30,7 +31,8 @@ export const InboundQrModal: React.FC<Props> = ({ rule, tailnetIp, magicDns, onC
 
   const host = mode === "ip" ? tailnetIp : magicDns;
   // The Tailnet HTTP listener always serves plaintext HTTP inside WireGuard.
-  const endpoint = rule && host ? buildServiceEndpoint(host, rule.listenPort, rule.protocol, "http") : "";
+  const primary = rule ? (effectiveProtocols(rule).includes("http") ? "http" : effectiveProtocols(rule).includes("tcp") ? "tcp" : "udp") : "tcp";
+  const endpoint = rule && host ? buildServiceEndpoint(host, rule.listenPort, primary, "http") : "";
 
   useEffect(() => {
     let active = true;
