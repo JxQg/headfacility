@@ -53,10 +53,12 @@ HeadFacility bridges traffic between your tailnet and local/LAN endpoints. Keep 
 
 ### Inbound Rules (Tailnet → Local/LAN)
 
-- **Tailnet Access Control**: Any peer permitted by your Headscale ACL policy to reach your HeadFacility node on `listenPort` can connect to the mapped `targetHost:targetPort`.
+- **Tailnet Access Control**: Any peer permitted by your Headscale ACL policy to reach your HeadFacility node on `listenPort` (or the configured `listenPort`–`listenPortEnd` range) can connect to the mapped `targetHost` port(s).
 - **Localhost Trust Assumptions**: Many local development servers and admin panels assume `127.0.0.1` traffic is trusted and disable authentication. Before publishing a loopback service, either enable application-level authentication or restrict access in your Headscale ACLs (`acls`) to specific users/tags and ports.
 - **LAN Pivoting**: Setting `targetHost` to a LAN IP (e.g. `192.168.1.10`) turns your HeadFacility node into a port-specific forwarder to that LAN host. Only expose intended ports.
 - **HTTP `insecureSkipVerify`**: Enabling `insecureSkipVerify` on an HTTPS upstream rule disables TLS certificate verification between `headfacility-core` and the local/LAN upstream. Use it only for known self-signed local services.
+- **TCP + HTTP Sniffing Boundary**: When both `tcp` and `http` are enabled on a rule, first-packet inspection is strictly bounded to **2 seconds** and **8 KiB**. Non-HTTP/1.x traffic (including TLS, HTTP/2, or timed-out connections) falls back to transparent TCP forwarding without applying `httpOptions` (such as `Host` overrides or HTTP access logging).
+- **Inbound Resource Budgets**: To limit resource exhaustion from broad port ranges or UDP floods, each profile is capped at **128 TCP/HTTP** and **32 UDP** enabled inbound ports, and the running node enforces a shared cap of **1,024** concurrent UDP sessions across IPv4/IPv6 (rejecting new sessions while full).
 
 ### Outbound Tunnels (Local → Tailnet)
 
